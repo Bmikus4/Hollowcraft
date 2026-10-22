@@ -18,7 +18,7 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace
 const OUT  = path.join(ROOT,'bench','results');
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 const argv=process.argv.slice(2); const arg=(k,d)=>{const i=argv.indexOf('--'+k);return i>=0?argv[i+1]:d;};
-const MINUTES=+arg('minutes',30), SCENE=arg('scene','B3'), DUR=+arg('dur',20), BRSEED=+arg('brseed',20260728);
+const MINUTES=+arg('minutes',30), SCENE=arg('scene','B3o'), DUR=+arg('dur',20);
 
 function freePort(){ return new Promise((res,rej)=>{ const s=createServer(); s.listen(0,'127.0.0.1',()=>{ const p=s.address().port; s.close(()=>res(p)); }); s.on('error',rej); }); }
 function waitHttp(u,t=20000){ return new Promise((res,rej)=>{ const t0=Date.now();
@@ -49,11 +49,10 @@ let fails=0; const T=(n,ok,d)=>{ if(!ok)fails++; console.log((ok?'PASS':'FAIL')+
             '--disable-gpu-vsync','--disable-frame-rate-limit','--js-flags=--expose-gc']});
     const page=await (await browser.newContext({viewport:{width:1920,height:1080},deviceScaleFactor:1})).newPage();
     const errs=[]; page.on('pageerror',e=>errs.push(String(e.message||e).slice(0,180)));
-    await page.goto(base+'/index.html?perf=1&debug=1&t=210&brseed='+BRSEED,{waitUntil:'load',timeout:120000});
+    await page.goto(base+'/index.html?perf=1&debug=1&t=210',{waitUntil:'load',timeout:120000});
     await page.waitForFunction(`(()=>{try{return window.__hc&&__hc.st().started===true;}catch(e){return false;}})()`,null,{timeout:120000});
     await page.waitForFunction(`(()=>{try{return document.getElementById('load').style.display==='none';}catch(e){return false;}})()`,null,{timeout:180000});
     await page.evaluate(`window.__hcPERF.arm()`);
-    await page.evaluate(`window.__hcPERF.enterBR()`); await sleep(3000);
     const hasGc = await page.evaluate(`typeof window.gc === 'function'`);
     console.log('expose-gc available:', hasGc, hasGc? '(heap figures are RETAINED memory)' : '(heap figures include uncollected garbage — treat slopes as an upper bound)');
 
@@ -71,14 +70,12 @@ let fails=0; const T=(n,ok,d)=>{ if(!ok)fails++; console.log((ok?'PASS':'FAIL')+
       if(!r) break;
       if(hasGc){ await page.evaluate(`window.gc(); window.gc();`); await sleep(400); }
       const mem = await page.evaluate(`(()=>{ try{ return performance.memory? +(performance.memory.usedJSHeapSize/1048576).toFixed(1) : null; }catch(e){ return null; } })()`);
-      const st = await page.evaluate(`window.__hcBRX.stats()`).catch(()=>({}));
       const s = { min:+((Date.now()-t0)/60000).toFixed(2), iter:++iter,
         median:r.frame.median, p99:r.frame.p99, over12:r.frame.over12,
         heap:mem, draws:r.info?r.info.calls:0, programs:r.info?r.info.programs:0,
-        geometries:r.info?r.info.geometries:0, textures:r.info?r.info.textures:0,
-        brGen:st.cached||0, brEnv:(await page.evaluate(`window.__hcPERF.prefetch()`).catch(()=>({}))).cached||0 };
+        geometries:r.info?r.info.geometries:0, textures:r.info?r.info.textures:0 };
       samples.push(s);
-      console.log(`  ${String(s.min).padStart(5)} min  median ${String(s.median).padStart(6)}  heap ${String(s.heap).padStart(6)} MB  draws ${String(s.draws).padStart(5)}  prog ${String(s.programs).padStart(4)}  geo ${String(s.geometries).padStart(5)}  tex ${String(s.textures).padStart(4)}  BR.gen ${s.brGen}`);
+      console.log(`  ${String(s.min).padStart(5)} min  median ${String(s.median).padStart(6)}  heap ${String(s.heap).padStart(6)} MB  draws ${String(s.draws).padStart(5)}  prog ${String(s.programs).padStart(4)}  geo ${String(s.geometries).padStart(5)}  tex ${String(s.textures).padStart(4)}`);
     }
 
     const xs = samples.map(s=>s.min);

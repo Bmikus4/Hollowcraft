@@ -54,7 +54,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     for(const t of [0.25,0.42,0.50,0.62,0.72]){
       await page.evaluate('__hc.setTime('+t+')'); await sleep(1200);
       // Face WEST over the water with the horizon low in frame, so both the sky gradient and the waterline are in shot.
-      await page.evaluate('__hcBR.look('+(Math.PI/2)+',-0.02)'); await sleep(900);
+      await page.evaluate('__hc.lookYP('+(Math.PI/2)+',-0.02)'); await sleep(900);
       const f=path.join(OUT,'daysky-'+TAG+'-t'+String(t).replace('.','_')+'.png');
       await page.screenshot({path:f});
       const img=decodePNG(fs.readFileSync(f));
@@ -73,7 +73,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     // sea. Which layer owns it is not something to reason about -- the last two attempts at this horizon were lost to
     // theorising -- so each layer is hidden in turn at a fixed time and camera, and the frames say which one carries it.
     await page.evaluate('__hc.setTime(0.42)'); await sleep(900);
-    await page.evaluate('__hcBR.look('+(Math.PI/2)+',-0.02)'); await sleep(700);
+    await page.evaluate('__hc.lookYP('+(Math.PI/2)+',-0.02)'); await sleep(700);
     for(const layer of ['ocean','fogShell','pine','sky']){
       console.log('  hiding '+layer+': '+JSON.stringify(await page.evaluate(`__hc.hideLayer('${layer}',false)`)));
       await sleep(800);
@@ -90,7 +90,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
       const yaw = Math.atan2(-sk.sunDir[0], -sk.sunDir[2]);        // lookDir convention: facing a delta (dx,dz) is atan2(-dx,-dz)
       const pitch = Math.asin(Math.max(-1,Math.min(1,sk.sunDir[1])));
       console.log('  sun at sunH='+sk.sunH+' -> look yaw '+yaw.toFixed(3)+' pitch '+pitch.toFixed(3));
-      await page.evaluate('__hcBR.look('+yaw+','+pitch+')'); await sleep(900);
+      await page.evaluate('__hc.lookYP('+yaw+','+pitch+')'); await sleep(900);
       console.log('  post-bloom overlay: '+JSON.stringify(await page.evaluate('__hc.sunOverlay()')));
       const f=path.join(OUT,'daysky-'+TAG+'-sun.png');
       await page.screenshot({path:f});
@@ -132,7 +132,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     for(const [tag,h] of [['sealevel',P.sea+3],['high',P.sea+95]]){
       await page.evaluate('__hc.setTime(0.30)'); await sleep(600);
       await page.evaluate('__hc.tpExact('+(P.x-40)+','+P.z+','+h+')'); await sleep(2200);
-      await page.evaluate('__hcBR.look('+(Math.PI/2)+',-0.06)'); await sleep(800);
+      await page.evaluate('__hc.lookYP('+(Math.PI/2)+',-0.06)'); await sleep(800);
       await page.screenshot({path:path.join(OUT,'daysky-'+TAG+'-sea-'+tag+'.png')});
       console.log('  sea frame from '+tag+' (y='+h+')');
     }
@@ -144,7 +144,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
       await page.evaluate('__hc.setTime(0.30)'); await sleep(400);
       await page.evaluate('__hc.tpExact('+(P.x-40)+','+P.z+','+(P.sea+34)+')'); await sleep(1600);
       console.log('  seahaze '+hz+': '+JSON.stringify(await page.evaluate('__hc.vis({seahaze:'+hz+'})')).slice(0,110));
-      await page.evaluate('__hcBR.look('+(Math.PI/2)+',-0.04)'); await sleep(1100);
+      await page.evaluate('__hc.lookYP('+(Math.PI/2)+',-0.04)'); await sleep(1100);
       await page.screenshot({path:path.join(OUT,'daysky-'+TAG+'-haze'+String(hz).replace('.','_')+'.png')});
     }
     await page.evaluate('__hc.vis({seahaze:0})');
@@ -167,11 +167,11 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
 
     // And one looking UP, to see the zenith and the cloud layers, plus one at the sun.
     await page.evaluate('__hc.setTime(0.42)'); await sleep(800);
-    await page.evaluate('__hcBR.look('+(Math.PI/2)+',0.62)'); await sleep(900);
+    await page.evaluate('__hc.lookYP('+(Math.PI/2)+',0.62)'); await sleep(900);
     await page.screenshot({path:path.join(OUT,'daysky-'+TAG+'-zenith.png')});
     const sun = await page.evaluate('(()=>{ const d=__hc.sunDir? __hc.sunDir() : null; return d; })()').catch(()=>null);
     console.log('  sunDir hook: '+JSON.stringify(sun));
-    await page.evaluate('__hcBR.look(0,0.22)'); await sleep(900);
+    await page.evaluate('__hc.lookYP(0,0.22)'); await sleep(900);
     await page.screenshot({path:path.join(OUT,'daysky-'+TAG+'-north.png')});
     console.log('\nshots: bench/results/daysky-'+TAG+'-*.png');
     await browser.close();

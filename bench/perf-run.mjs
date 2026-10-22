@@ -27,9 +27,7 @@ const QUICK  = has('quick');
 const RUNS   = +arg('runs', QUICK?2:5);          // reported runs (the warm-up run is extra and discarded)
 const WIDTH  = +arg('width', 1920), HEIGHT = +arg('height', 1080);
 const DURSCALE = QUICK ? 0.25 : 1;
-// The Backrooms maze seed is normally Math.random() per door, so two runs never measure the same geometry.
-// Pinning it is the only way an A/B comparison of the Backrooms means anything.
-const BRSEED = +arg('brseed', 20260728);
+
 const ONLY   = arg('scenes','') ? arg('scenes','').split(',') : null;
 // V6 flag matrix: ?perfoff=all boots with every optimisation restored to its baseline value.
 const PERFOFF= arg('perfoff','');
@@ -40,12 +38,7 @@ const PLAN = [
   { id:'B5o', world:'over',   desc:'SPIN — 360 yaw sweeps, overworld' },
   { id:'B2o', world:'over',   desc:'SPRINT-LINE — 60 overworld chunk borders at 10.08 m/s' },
   { id:'B3o', world:'over',   desc:'SPRINT-DIAG — 45 deg, X and Z borders together' },
-  { id:'B6',  world:'portal', desc:'STRESS — orbiting the void door inside portal range' },
-  { id:'B1',  world:'br',     desc:'STATIC — parked in the Backrooms entry junction' },
-  { id:'B5',  world:'br',     desc:'SPIN — 360 yaw sweeps in the halls' },
-  { id:'B2',  world:'br',     desc:'SPRINT-LINE — 10 BRX chunk borders (64 m each)' },
-  { id:'B3',  world:'br',     desc:'SPRINT-DIAG — 45 deg across BRX borders' },
-  { id:'B4',  world:'br',     desc:'TELEPORT — 10 jumps of 200+ chunks' },
+
 ];
 
 function freePort(){ return new Promise((res,rej)=>{ const s=createServer(); s.listen(0,'127.0.0.1',()=>{ const p=s.address().port; s.close(()=>res(p)); }); s.on('error',rej); }); }
@@ -79,7 +72,7 @@ function findBrowser(){
 
     // ---- B7 LOAD: cold page load → first interactive frame ----------------------------------------
     const tNav = Date.now();
-    await page.goto(base+'/'+FILE+'?perf=1&debug=1&t=210&brseed='+BRSEED+(PERFOFF?('&perfoff='+PERFOFF):''),{waitUntil:'load',timeout:120000});
+    await page.goto(base+'/'+FILE+'?perf=1&debug=1&t=210'+(PERFOFF?('&perfoff='+PERFOFF):''),{waitUntil:'load',timeout:120000});
     const tLoadEvent = Date.now()-tNav;
     await page.waitForFunction(`(()=>{try{return window.__hc&&__hc.st().started===true;}catch(e){return false;}})()`,null,{timeout:120000});
     const tStarted = Date.now()-tNav;
@@ -102,22 +95,13 @@ function findBrowser(){
     console.log('REF:', JSON.stringify(ref));
     if(!ref.gpuTimers) console.log('!! EXT_disjoint_timer_query_webgl2 unavailable — GPU column will be zero');
 
-    // let the Backrooms prewarm drain so it does not compete with the overworld scenes
-    for(let i=0;i<40;i++){ const pw=await page.evaluate(`window.__hcBRX?window.__hcBRX.prewarm():{queued:0}`).catch(()=>({queued:0}));
-      if(!pw || pw.queued===0) break; await sleep(250); }
 
     // ---- the scripted scenes ----------------------------------------------------------------------
     const results = {};
-    let world='over';
     for(const step of PLAN){
       if(ONLY && !ONLY.includes(step.id)) continue;
-      if(step.world!==world){
-        if(step.world==='portal'){ console.log('  … spawning the void door'); console.log('   ', JSON.stringify(await page.evaluate(`window.__hcPERF.spawnDoor()`))); await sleep(1500); }
-        if(step.world==='br'){ console.log('  … entering the Backrooms'); console.log('   ', JSON.stringify(await page.evaluate(`window.__hcPERF.enterBR()`))); await sleep(3000); }
-        world=step.world;
-      }
       const runs=[];
-      let repairs=0;
+
       for(let r=0; r<RUNS+1; r++){
         const meta = await page.evaluate(`window.__hcPERF.start(${JSON.stringify(step.id)}, {durScale:${DURSCALE}})`)
           .catch(e=>({err:String(e)}));
@@ -134,19 +118,7 @@ function findBrowser(){
         try{ if(res) res.brainSplit = await page.evaluate(`window.__hcPERF.brainSplit(true)`); }catch(e){}
         try{ if(res) res.genSplit = await page.evaluate(`window.__hcPERF.genSplit(true)`); }catch(e){}
         if(!res){ console.log('  NO RESULT', step.id); break; }
-        // A run that measured the WRONG WORLD is worse than no run — it reports plausible numbers for a scene
-        // that never happened. The Pale used to kill the player mid-suite and every Backrooms scene after it
-        // quietly benchmarked an empty overworld. Refuse the sample instead.
-        const wantBR = (step.world==='br');
-        if(!!res.world.brInside !== wantBR){
-          res._invalid = `expected brInside=${wantBR}, got ${res.world.brInside}`;
-          console.log('  INVALID', step.id, 'run'+r+':', res._invalid, '— repairing world and retrying');
-          if(wantBR) await page.evaluate(`window.__hcPERF.enterBR()`); else await page.evaluate(`window.__hcPERF.exitBR()`);
-          await sleep(2000);
-          if(++repairs > 3){ console.log('  GIVING UP on', step.id, '— world will not hold'); break; }
-          if(r>0) r--;                       // do not let a repaired attempt consume a reported run
-          continue;
-        }
+
         res._run = r; res._warm = (r===0);
         runs.push(res);
         console.log(`  ${step.id} run${r}${r===0?' (warm, discarded)':''}: med ${res.frame.median} p99 ${res.frame.p99} max ${res.frame.max} >12ms ${res.frame.over12} draws ${res.info?res.info.calls:'?'} gpu ${res.gpu.gpuTotal.median}`);
@@ -156,7 +128,7 @@ function findBrowser(){
         summary: summarise(kept) };
     }
 
-    const out = { label:LABEL, file:FILE, stamp, viewport:[WIDTH,HEIGHT], runs:RUNS, quick:QUICK, brseed:BRSEED,
+    const out = { label:LABEL, file:FILE, stamp, viewport:[WIDTH,HEIGHT], runs:RUNS, quick:QUICK,
                   ref, B7, pageErrors, results };
     const jf = path.join(OUT, `perf-${LABEL}-${stamp}.json`);
     fs.writeFileSync(jf, JSON.stringify(out,null,2));
@@ -171,7 +143,7 @@ function findBrowser(){
 })().catch(e=>{ console.error(e); process.exit(1); });
 
 // scopes that live INSIDE another scope — subtracted so the CPU total is not double counted
-const NESTED = ['brPortal','brStream','brBuild','collision'];
+const NESTED = ['collision'];
 // median of medians + inter-run spread, per the statistics discipline in the prompt (§4.9)
 function summarise(runs){
   if(!runs.length) return null;

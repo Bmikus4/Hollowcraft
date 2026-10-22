@@ -75,10 +75,10 @@ const ok=(n,c,d)=>{ checks++; if(!c){fails++; console.log('  FAIL  '+n+'   '+JSO
     const box=await page.evaluate(`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
       const m=__hc.monks().live[0]; let best=null;
       for(let i=0;i<64;i++){ const yaw=i/64*Math.PI*2;
-        for(const pit of [-0.16,-0.08,0.0,0.08]){ __hcBR.look(yaw,pit); await f(); await f();
+        for(const pit of [-0.16,-0.08,0.0,0.08]){ __hc.lookYP(yaw,pit); await f(); await f();
           const s=__hc.screenOf(m.x,m.y+1.0,m.z);
           if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw:+yaw.toFixed(3),pit,off:+off.toFixed(0)}; } } }
-      if(best){ __hcBR.look(best.yaw,best.pit); await f(); await f(); }
+      if(best){ __hc.lookYP(best.yaw,best.pit); await f(); await f(); }
       __hc.monkFace(); await f(); await f();
       const mm=__hc.monks().live[0];
       return { best, feet:__hc.screenOf(mm.x,mm.y,mm.z), head:__hc.screenOf(mm.x,mm.y+2.0,mm.z) }; })()`);
@@ -183,9 +183,9 @@ const ok=(n,c,d)=>{ checks++; if(!c){fails++; console.log('  FAIL  '+n+'   '+JSO
     if(seen){ await page.evaluate('__hc.monkPark()');
       await page.evaluate(`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
         const m=__hc.monks().live[0]; let best=null;
-        for(let i=0;i<48;i++){ const yaw=i/48*Math.PI*2; for(const pit of [-0.14,-0.04,0.06]){ __hcBR.look(yaw,pit); await f(); await f();
+        for(let i=0;i<48;i++){ const yaw=i/48*Math.PI*2; for(const pit of [-0.14,-0.04,0.06]){ __hc.lookYP(yaw,pit); await f(); await f();
           const s=__hc.screenOf(m.x,m.y+1.0,m.z); if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw,pit,off}; } } }
-        if(best){ __hcBR.look(best.yaw,best.pit); await f(); await f(); } })()`);
+        if(best){ __hc.lookYP(best.yaw,best.pit); await f(); await f(); } })()`);
       await sleep(900); await page.screenshot({path:path.join(OUT,'monk-at-chapel.png')}); }
 
     ok('no page errors', errs.length===0, errs.slice(0,3));

@@ -68,13 +68,13 @@ function ok(label, cond, got){ checks++; if(!cond)fails++; console.log('  '+(con
     if(inland.length){
       const w=inland[0];
       await page.evaluate('__hc.tpExact('+w.x+','+w.z+','+(probe.sea+6)+')'); await sleep(2600);
-      await page.evaluate('__hcBR.look(0,-0.06)'); await sleep(1100);
+      await page.evaluate('__hc.lookYP(0,-0.06)'); await sleep(1100);
       await shot('inland');
       console.log('  inland shot at ('+w.x+','+w.z+'), '+w.r+' from the island centre');
     }
     // Open sea: well outside the coast, looking out.
     await page.evaluate('__hc.tpExact(1010,0,'+(probe.sea+6)+')'); await sleep(2600);
-    await page.evaluate('__hcBR.look('+(Math.PI/2)+',-0.06)'); await sleep(1100);
+    await page.evaluate('__hc.lookYP('+(Math.PI/2)+',-0.06)'); await sleep(1100);
     await shot('sea');
     console.log('  sea shot at (1010,0), 510 from the island centre');
 

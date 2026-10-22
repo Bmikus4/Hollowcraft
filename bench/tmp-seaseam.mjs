@@ -54,7 +54,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     await page.evaluate('__hc.tpExact('+cx+','+cz+','+(P.sea+55)+')'); await sleep(4000);
     // Aim back toward the island: the bearing from the camera to the centre, pitched down.
     const yaw=Math.atan2(isle.z-cz, isle.x-cx);
-    await page.evaluate('__hcBR.look('+yaw+',-0.42)'); await sleep(2500);
+    await page.evaluate('__hc.lookYP('+yaw+',-0.42)'); await sleep(2500);
     await page.evaluate('__hc.tpExact('+cx+','+cz+','+(P.sea+55)+')'); await sleep(3000);
     console.log('  camera '+(isle.R+140-isle.R)+' blocks past the coast, '+JSON.stringify(await page.evaluate('__hc.vis&&__hc.vis()')).slice(0,160));
 

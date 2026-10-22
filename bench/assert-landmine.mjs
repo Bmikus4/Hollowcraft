@@ -71,7 +71,7 @@ function ok(label, cond, got){ checks++; if(!cond)fails++; console.log('  '+(con
     // A FRAME OF THE MINE ITSELF, from two blocks back and looking down at it: Ben asked for circular and textured, and
     // that is a thing a person judges, not a block id. Stand short of it so the trigger does not fire first.
     await page.evaluate('__hc.mineStand('+m.x+','+m.y+','+(m.z+3)+')'); await sleep(500);
-    await page.evaluate('__hcBR.look(0,-0.62)'); await sleep(700);
+    await page.evaluate('__hc.lookYP(0,-0.62)'); await sleep(700);
     await page.screenshot({ path: path.join(OUT,'landmine-placed.png') });
     // The first frame of a freshly placed mine came out as bare ground, and a frame taken after poking a block into the
     // same chunk showed the disc. That is either a staging bug (the edit never reaching the stage that builds model

@@ -86,7 +86,7 @@ const STRIP=async(page,file)=>page.evaluate(async(src)=>{
       await page.evaluate('__hc.dayLock('+h.f+')');
       await page.evaluate('__hc.tp('+px+','+pz+')'); await sleep(7000);
       const shot=async(yaw,pitch,tag)=>{
-        await page.evaluate('__hcBR.look('+yaw.toFixed(4)+','+pitch+')'); await sleep(2200);
+        await page.evaluate('__hc.lookYP('+yaw.toFixed(4)+','+pitch+')'); await sleep(2200);
         const f=path.join(OUT,'glint-'+tag+'.png'); await page.screenshot({path:f});
         return { tag, ...(await STRIP(page,f)) };
       };

@@ -93,10 +93,10 @@ const PACK = ['vault_door_x','concrete','warning_block','metal_bench','reinforce
     console.log('    the cell it is looking for:', JSON.stringify(await page.evaluate('__hc.screenOf('+spot.x+'+6.5,'+spot.y+'+0.5,'+spot.z+'+0.5)')));
     const aim=await page.evaluate(`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
       let best=null;
-      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hcBR.look(yaw,-0.05); await f(); await f();
+      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hc.lookYP(yaw,-0.05); await f(); await f();
         const s=__hc.screenOf(${spot.x}+6.5, ${spot.y}+0.5, ${spot.z}+0.5);
         if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw:+yaw.toFixed(3),off:+off.toFixed(0)}; } }
-      if(best){ __hcBR.look(best.yaw,-0.05); await f(); await f(); } return best; })()`);
+      if(best){ __hc.lookYP(best.yaw,-0.05); await f(); await f(); } return best; })()`);
     ok('the test cell is on screen', !!aim, aim);
     const shoot=async(tag)=>{ const f=path.join(OUT,'indpack-'+tag+'.png'); await page.screenshot({path:f}); return decodePNG(fs.readFileSync(f)); };
     const bare=await shoot('bare');
@@ -158,10 +158,10 @@ const PACK = ['vault_door_x','concrete','warning_block','metal_bench','reinforce
     await page.evaluate('__hc.tpExact('+(bx-6)+','+(bz+1)+','+(spot.y+2)+')'); await sleep(2200);
     await page.evaluate(`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
       let best=null;
-      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hcBR.look(yaw,-0.06); await f(); await f();
+      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hc.lookYP(yaw,-0.06); await f(); await f();
         const s=__hc.screenOf(${bx}+0.5, ${spot.y}+1.0, ${bz}+0.5);
         if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw:best?best.yaw:yaw,off:+off.toFixed(0),y:yaw}; if(!best||off<=best.off) best={yaw,off:+off.toFixed(0)}; } }
-      if(best) __hcBR.look(best.yaw,-0.06); await f(); await f(); return best; })()`);
+      if(best) __hc.lookYP(best.yaw,-0.06); await f(); await f(); return best; })()`);
     await sleep(1600);
     await page.screenshot({ path:path.join(OUT,'indpack-tableau.png') });
     const tab=decodePNG(fs.readFileSync(path.join(OUT,'indpack-tableau.png')));

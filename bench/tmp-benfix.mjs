@@ -114,10 +114,10 @@ if(sp && sp.y!=null){
   const box=await ev(`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
     const m=__hc.monks().live[0]; let best=null;
     for(let i=0;i<64;i++){ const yaw=i/64*Math.PI*2;
-      for(const pit of [-0.08,0.0,0.08]){ __hcBR.look(yaw,pit); await f(); await f();
+      for(const pit of [-0.08,0.0,0.08]){ __hc.lookYP(yaw,pit); await f(); await f();
         const s=__hc.screenOf(m.x,m.y+1.2,m.z);
         if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw:+yaw.toFixed(3),pit,off:+off.toFixed(0)}; } } }
-    if(best){ __hcBR.look(best.yaw,best.pit); await f(); await f(); }
+    if(best){ __hc.lookYP(best.yaw,best.pit); await f(); await f(); }
     __hc.monkFace(); await f(); await f();
     const mm=__hc.monks().live[0];
     return { best, feet:__hc.screenOf(mm.x,mm.y,mm.z), head:__hc.screenOf(mm.x,mm.y+2.0,mm.z) }; })()`);

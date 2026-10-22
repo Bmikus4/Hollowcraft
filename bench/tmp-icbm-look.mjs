@@ -27,10 +27,10 @@ const fb=()=>['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Progra
 const AIM = (x,y,z)=>`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
   let best=null;
   for(let i=0;i<64;i++){ const yaw=i/64*Math.PI*2;
-    for(const pit of [-0.95,-0.8,-0.65,-0.5,-0.35,-0.25,-0.12,0,0.12,0.25,0.4,0.6]){ __hcBR.look(yaw,pit); await f(); await f();
+    for(const pit of [-0.95,-0.8,-0.65,-0.5,-0.35,-0.25,-0.12,0,0.12,0.25,0.4,0.6]){ __hc.lookYP(yaw,pit); await f(); await f();
       const s=__hc.screenOf(${x},${y},${z});
       if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw,pit,off}; } } }
-  if(best){ __hcBR.look(best.yaw,best.pit); await f(); await f(); }
+  if(best){ __hc.lookYP(best.yaw,best.pit); await f(); await f(); }
   return best; })()`;
 
 (async()=>{

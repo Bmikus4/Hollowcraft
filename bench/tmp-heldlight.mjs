@@ -53,7 +53,7 @@ const BANDS=async(page,file)=>page.evaluate(async(src)=>{
     await sleep(9000);
     await page.evaluate('__hc.cmdRun("/gamemode creative")').catch(()=>{});
     await page.evaluate('__hc.dayLock(0.75)');
-    await page.evaluate('__hcBR.look(0.6,-0.20)').catch(()=>{});
+    await page.evaluate('__hc.lookYP(0.6,-0.20)').catch(()=>{});
     await sleep(16000);   // one full warm-up: the FIRST shot after a load is a frame the world has not drawn into yet
     const shoot=async(tag,pre)=>{
       if(pre) console.log('  pre:', JSON.stringify(await page.evaluate(pre).catch(e=>({err:String(e).slice(0,140)}))));

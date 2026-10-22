@@ -78,10 +78,10 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     const aim = await page.evaluate(`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
       const tx=`+spot.grassPillar.x+`+0.5, ty=`+spot.grassPillar.top+`+0.5, tz=`+spot.grassPillar.z+`+0.5;
       let best=null;
-      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hcBR.look(yaw, 0.0); await f(); await f();
+      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hc.lookYP(yaw, 0.0); await f(); await f();
         const s=__hc.screenOf(tx,ty,tz);
         if(s.onScreen){ const off=Math.hypot(s.px-s.w/2, s.py-s.h/2); if(!best||off<best.off) best={yaw:+yaw.toFixed(3), off:+off.toFixed(0), px:+s.px.toFixed(0), py:+s.py.toFixed(0)}; } }
-      if(best){ __hcBR.look(best.yaw, 0.0); await f(); await f(); }
+      if(best){ __hc.lookYP(best.yaw, 0.0); await f(); await f(); }
       return best; })()`);
     console.log('  aimed at the pillars: '+JSON.stringify(aim));
     // PIN THE SCENE. Foliage has vertex WIND: between the clear and the foggy frame the bush sways, and a fixed set of

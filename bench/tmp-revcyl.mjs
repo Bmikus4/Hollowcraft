@@ -46,7 +46,7 @@ const ZOOM=async(page,src,dst,x0,y0,w,h,k)=>{
     await sleep(16000);
     await page.evaluate('__hc.cmdRun("/gamemode creative")').catch(()=>{});
     await page.evaluate('__hc.dayLock(0.25)');
-    await page.evaluate('__hcBR.look(0.6,-0.35)').catch(()=>{});   // look DOWN at the gun, which is how you inspect one
+    await page.evaluate('__hc.lookYP(0.6,-0.35)').catch(()=>{});   // look DOWN at the gun, which is how you inspect one
     for(const id of ['revolver','revolver_snub','revolver_rail']){
       const g=await page.evaluate('__hc.cmdRun("/give @me '+id+' 1")').catch(e=>String(e).slice(0,80));
       await page.evaluate('__hc.sel(0)'); await sleep(3000);

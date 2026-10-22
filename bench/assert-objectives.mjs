@@ -5,7 +5,7 @@
 // in the top left."
 //
 // What is checked: the count, that the chain runs cabin -> exploring -> dungeon -> base -> kill the Wretch -> sacrifice ->
-// Ceraphim -> Backrooms in that relative order, that a REAL condition ticks one (a torch in the bag, and the cabin under
+// Ceraphim in that relative order, that a REAL condition ticks one (a torch in the bag, and the cabin under
 // your feet — driven through the game, not through the tick hook), that the top-left shows both lines and advances, and that
 // the pause overlay renders one row per objective to the left of the card.
 //
@@ -39,9 +39,9 @@ function findBrowser(){ for(const p of ['C:/Program Files/Google/Chrome/Applicat
     const o0 = await page.evaluate(`__hc.objectives()`);
     if(o0.err){ console.log('  '+o0.err); process.exit(1); }
     console.log('  chain: '+o0.ids.join(' -> '));
-    check('there are fifteen objectives',            o0.n===15, `${o0.n}`);
+    check('there are fourteen objectives',           o0.n===14, `${o0.n}`);
     const at = id => o0.ids.indexOf(id);
-    const spine = ['cabin','explore','lair','base','slay','god','seraph','backrooms'];   // his own sequence: cabin, exploring, the dungeon, a base, the Wretch, the sacrifice, the Ceraphim, the Backrooms
+    const spine = ['cabin','explore','lair','base','slay','god','seraph'];   // his own sequence: cabin, exploring, the dungeon, a base, the Wretch, the sacrifice, the Ceraphim
     // Ben's order, checked as RELATIVE positions: the filler objectives between his named ones may sit anywhere, but his
     // named ones must run in the sequence he gave them in.
     const ordered = spine.every((id,k)=>k===0 || (at(id)>=0 && at(spine[k-1])>=0 && at(id)>at(spine[k-1])));

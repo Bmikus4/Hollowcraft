@@ -66,7 +66,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     // Let chunk STREAMING quiesce first, and alternate the toggle. The first attempt measured clouds-ON while the world was
     // still streaming -- 7.0 ms of 'stream' against 0.36 ms in the clouds-OFF window -- so it reported the streamer, not the
     // shader. Alternating also means an ordering effect cannot masquerade as the cost.
-    await page.evaluate('__hcBR.look(0.6,0.85)'); await sleep(9000);
+    await page.evaluate('__hc.lookYP(0.6,0.85)'); await sleep(9000);
     const ons=[], offs=[];
     for(let i=0;i<3;i++){
       await page.evaluate('__hc.vis({cloud:0})'); await sleep(600); offs.push((await gpu('sky full, clouds OFF #'+(i+1))).frame.med);
@@ -82,7 +82,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     // zero and the whole visible sky samples almost one point of the noise -- looking steeply up photographs a single gap and
     // says nothing about coverage. 15-25 degrees above the horizon is where the plane spreads across the frame.
     for(const [nm,pitch] of [['sky20',0.34],['sky12',0.21]]){
-      await page.evaluate('__hcBR.look(0.6,'+pitch+')'); await sleep(1100);
+      await page.evaluate('__hc.lookYP(0.6,'+pitch+')'); await sleep(1100);
       await page.screenshot({ path: path.join(OUT,'clouds-'+TAG+'-'+nm+'.png') });
     }
     // And the same view with clouds off, so "is that cloud or is that sky" is answerable by comparison.
@@ -91,7 +91,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     await page.evaluate('__hc.vis({cloud:1})'); await sleep(600);
 
     // A NORMAL PLAYING VIEW, for the number that matters day to day.
-    await page.evaluate('__hcBR.look(0.6,-0.05)'); await sleep(1200);
+    await page.evaluate('__hc.lookYP(0.6,-0.05)'); await sleep(1200);
     const level=await gpu('level, normal play');
     const sky=skyOn;
     await page.screenshot({ path: path.join(OUT,'clouds-'+TAG+'-level.png') });
@@ -101,7 +101,7 @@ function findBrowser(){ const c=['C:\\Program Files\\Google\\Chrome\\Application
     await page.evaluate('__hc.tpExact('+(P.x-30)+','+P.z+','+(P.sea+16)+')'); await sleep(2200);
     // Four bearings, because the treeline is only on the land side and guessing one yaw photographed open sea.
     for(let i=0;i<4;i++){ const yaw=i*Math.PI/2;
-      await page.evaluate('__hcBR.look('+yaw+',0.012)'); await sleep(900);
+      await page.evaluate('__hc.lookYP('+yaw+',0.012)'); await sleep(900);
       await page.screenshot({ path: path.join(OUT,'clouds-'+TAG+'-treeline'+i+'.png') }); }
 
     console.log('\nJSON '+JSON.stringify({tag:TAG, sky, level}));

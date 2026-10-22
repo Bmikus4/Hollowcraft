@@ -47,7 +47,7 @@ const findBrowser=()=>['C:/Program Files/Google/Chrome/Application/chrome.exe','
       await page.evaluate('__hc.tp('+px+','+pz+')'); await sleep(8000);
       // THE PLAYER'S YAW CONVENTION NEGATES THE DIRECTION. portalProbe faces the door with atan2(-(dx),-(dz)), not atan2(dx,dz)
       // — the animal one. Using the animal form here aimed the camera 180 degrees out and photographed the forest behind it.
-      await page.evaluate('__hcBR.look('+Math.atan2(-cs,-sn).toFixed(4)+',-0.10)'); await sleep(2000);
+      await page.evaluate('__hc.lookYP('+Math.atan2(-cs,-sn).toFixed(4)+',-0.10)'); await sleep(2000);
       await page.screenshot({path:path.join(OUT,'shore-'+tag+'.png')});
       console.log('  '+tag+'  shelfK='+k+'  wadeable median '+prof.shallow.median+'  mean '+prof.shallow.mean
         +'   standing at '+px+','+pz+' on bearing '+b.bearing+' (coast r'+b.coast+', shelf '+b.shallowBlocks+' blocks)');

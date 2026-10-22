@@ -97,21 +97,6 @@ export const SITES = [
   { name:'thirdperson',  setup:`H.setTime(0.35); atSpawn(); H.cam(${SPAWN_VIEW}); tps(true);`, teardown:`tps(false);` },
   { name:'field_guide',  setup:`H.setTime(0.35); atSpawn(); H.cam(${SPAWN_VIEW}); H.hold('field_guide'); H.book&&H.book(true);` },
 
-  // ---- the Backrooms and the portal: regression watch on the shipped P1-P5 pass ----
-  { name:'br_halls',     setup:`P.enterBR(); H.cam({yaw:0.7, pitch:0});`, settle:9 },
-  { name:'br_run',       setup:`P.enterBR(); H.cam({yaw:0.7, pitch:0}); H.key('KeyW',true); H.key('ShiftLeft',true);`,
-    teardown:`H.key('KeyW',false); H.key('ShiftLeft',false);`, settle:9 },
-  { name:'br_portal',    setup:`P.exitBR(); goPortal();`, settle:9 },
-  // Standing the same 4 m from the door with your BACK to it. The gate on the portal's second scene render
-  // was distance-only, so this cost exactly as much as looking straight through it.
-  { name:'br_portal_away', setup:`P.exitBR(); goPortal(); H.cam({yaw:H.yawNow()+Math.PI, pitch:0});`, settle:9 },
-  // TURNING PAST THE DOOR, over and over. This is the site that can expose the on-screen gate's own risk:
-  // skipping the portal pass also skips brxUpdateLights, so the Backrooms pool goes dark while the door is
-  // behind you and lights again when you turn back. three keys its programs on the light COUNT, so a pool
-  // that toggles 18<->40 once per turn is the exact recompile churn brStableLightCount exists to stop.
-  // Watch progsCompiled and the worst frame here, not the median.
-  { name:'br_portal_turn', setup:`P.exitBR(); goPortal(); window.__y0=H.yawNow();`,
-    move:`H.cam({yaw:window.__y0 + t*1.6, pitch:0});`, settle:9 },
 ];
 
 // Injected helpers. This file is a measuring instrument, so it adds nothing to the game: every helper is
@@ -192,8 +177,6 @@ export const HELPERS = `
     } else H.tpAt(cx, fy+1.8, cz);
     H.cam({yaw:0.7, pitch:0}); creative(); return {which, cx, cz, fy, built:L2.built};
   };
-  window.goPortal = ()=>{ const d=P.spawnDoor(); if(!d || d.err) return {err:'no door: '+JSON.stringify(d)};
-    H.tpAt(d.x+4, d.y+1.7, d.z+0.2); H.cam({yaw:Math.atan2(4, 0.2), pitch:0}); return d; };
   // A site must not inherit the previous one's world: third person, a live boss, a hall of spawned animals
   // and a weather bank all persist, and any of them silently lands in the next site's number.
   window.censusReset = ()=>{
@@ -207,7 +190,6 @@ export const HELPERS = `
     try{ H.set({active:false, boss:false, _park:false, _bossPhase:0}); }catch(e){}
     try{ H.freeze(false); }catch(e){}
     try{ H.pinScene(); }catch(e){}
-    try{ P.exitBR(); }catch(e){}
     try{ H.lock(true); }catch(e){}
     return o;
   };
@@ -243,7 +225,7 @@ if(IS_MAIN) await (async()=>{
       args:['--enable-gpu','--ignore-gpu-blocklist','--use-angle=d3d11','--mute-audio','--disable-gpu-vsync','--disable-frame-rate-limit']});
     const page=await (await browser.newContext({viewport:{width:1920,height:1080},deviceScaleFactor:1})).newPage();
     const errs=[]; page.on('pageerror',e=>{ const m=String(e.message||e).slice(0,180); errs.push(m); if(errs.length<=10) console.log('  PAGEERROR:',m); });
-    const url = base+'/index.html?perf=1&debug=1&brseed=20260728'+(PERFOFF?('&perfoff='+PERFOFF):'');
+    const url = base+'/index.html?perf=1&debug=1'+(PERFOFF?('&perfoff='+PERFOFF):'');
     await page.goto(url,{waitUntil:'load',timeout:120000});
     await page.waitForFunction(`(()=>{try{return window.__hc&&__hc.st().started===true;}catch(e){return false;}})()`,null,{timeout:120000});
     await page.waitForFunction(`(()=>{try{return document.getElementById('load').style.display==='none';}catch(e){return false;}})()`,null,{timeout:240000});

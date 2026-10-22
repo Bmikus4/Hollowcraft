@@ -121,8 +121,8 @@ function boxDiff(fa,fb,px,py,rad=14){
     // ONE DRAW CALL, whatever the light count. Draws are the scarce resource here (805 at the shore), so a sprite per lamp would
     // have been the wrong shape however pretty it looked.
     await pin(0.75);
-    await page.evaluate(`__hc.lampHalos({on:false})`); await sleep(400); const dOff=await page.evaluate(`__hcBRX.drawProbe()`);
-    await page.evaluate(`__hc.lampHalos({on:true})`);  await sleep(400); const dOn =await page.evaluate(`__hcBRX.drawProbe()`);
+    await page.evaluate(`__hc.lampHalos({on:false})`); await sleep(400); const dOff=await page.evaluate(`__hcPERF.drawProbe()`);
+    await page.evaluate(`__hc.lampHalos({on:true})`);  await sleep(400); const dOn =await page.evaluate(`__hcPERF.drawProbe()`);
     console.log(`  draws ${dOff.calls} -> ${dOn.calls}`);
     check('at most one extra draw call', dOn.calls-dOff.calls<=1, `${dOff.calls} -> ${dOn.calls}`);
     check('no page errors', errs.length===0, errs.slice(0,2).join(' | '));

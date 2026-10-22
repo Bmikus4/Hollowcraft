@@ -55,7 +55,7 @@ function band(im, x0,y0,x1,y1){ let r=0,g=0,b=0,n=0;
     // Stand on the shore looking out, which is where the far field fills the frame and where he keeps looking.
     const P=await page.evaluate('__hc.probe()');
     await page.evaluate('__hc.tpExact('+(P.x-30)+','+P.z+','+(P.sea+16)+')'); await sleep(2600);
-    await page.evaluate('__hcBR.look('+Math.PI+',0.012)'); await sleep(1600);
+    await page.evaluate('__hc.lookYP('+Math.PI+',0.012)'); await sleep(1600);
 
     const shoot=async(tag)=>{ const f=path.join(OUT,'nightvol-'+tag+'.png'); await page.screenshot({path:f}); return decodePNG(fs.readFileSync(f)); };
     const report=(tag,im)=>{ const rows=[['upper sky',0.10,0.30],['horizon band',0.42,0.52],['mid distance',0.52,0.62],['near ground',0.72,0.92]];
@@ -80,7 +80,7 @@ function band(im, x0,y0,x1,y1){ let r=0,g=0,b=0,n=0;
     const tree=await page.evaluate(`(()=>{ const p=__hc.probe(); for(let r=20;r<=200;r+=8){ for(const s of [[1,0],[0,1],[-1,0],[0,-1]]){
         const x=Math.round(p.x+s[0]*r), z=Math.round(p.z+s[1]*r); const h=__hc.surfH(x,z); if(h>p.sea+3) return {x,z,h}; } } return null; })()`);
     if(tree){ await page.evaluate('__hc.tpExact('+tree.x+','+tree.z+','+(tree.h+3)+')'); await sleep(2600);
-      await page.evaluate('__hcBR.look(0.7,0.0)'); await sleep(1600);
+      await page.evaluate('__hc.lookYP(0.7,0.0)'); await sleep(1600);
       report('in the trees at night', await shoot('forest')); }
 
     console.log('  shots: bench/results/nightvol-*.png');

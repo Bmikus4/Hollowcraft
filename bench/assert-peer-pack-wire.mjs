@@ -76,13 +76,13 @@ async function openGame(ctx, base, q, errs){
     // Put them at a known spot. A faces away from B so B sees A's back, which is the only side a pack is on.
     const P = await A.evaluate('__hc.probe()');
     await A.evaluate('__hc.tpExact('+P.x+','+P.z+','+(P.y)+')');
-    await A.evaluate('__hcBR.look(0,0)');
+    await A.evaluate('__hc.lookYP(0,0)');
     await sleep(1200);
     // B stands 3.4 behind A and looks at A's back. lookDir is (-sin yaw, ., -cos yaw), so yaw 0 faces -Z: A at yaw 0 walks
     // AWAY from B, and B at yaw 0 looks straight at A. Both are 0. The first version had B at PI, which pointed it out to sea
     // and produced a screenshot of empty beach while every boolean passed.
     await B.evaluate('__hc.tpExact('+P.x+','+(P.z+3.4)+','+(P.y)+')');
-    await B.evaluate('__hcBR.look(0,-0.06)');
+    await B.evaluate('__hc.lookYP(0,-0.06)');
     await sleep(2500);
 
     // The wearer equips a pack through the REAL equip slot, so the send path fills pk from armor[EQ_PACK].
@@ -101,7 +101,7 @@ async function openGame(ctx, base, q, errs){
       const dist=Math.hypot(s.pos[0]-bp.x, s.pos[2]-bp.z);
       const pitch=Math.atan2((s.pos[1]+1.1)-(bp.y+1.6), Math.max(0.1,dist));
       console.log('  B at ('+bp.x+','+bp.z+') aiming at avatar '+JSON.stringify(s.pos)+'  dist '+dist.toFixed(2)+'  yaw '+yaw.toFixed(2));
-      await B.evaluate('__hcBR.look('+yaw+','+pitch+')');
+      await B.evaluate('__hc.lookYP('+yaw+','+pitch+')');
       await sleep(900);
       ok('the avatar is close enough to photograph', dist<10, +dist.toFixed(2));
     }

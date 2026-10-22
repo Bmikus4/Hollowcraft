@@ -60,7 +60,7 @@ function waterline(im,x){ let best=-1,bestY=null,prev=null;
 
     for(const s of spots){
       await page.evaluate('__hc.tpExact('+sx+','+sz+','+s.y+')'); await sleep(3000);
-      await page.evaluate('__hcBR.look('+(Math.PI/2)+','+s.pitch+')'); await sleep(1800);
+      await page.evaluate('__hc.lookYP('+(Math.PI/2)+','+s.pitch+')'); await sleep(1800);
       console.log('  --- '+s.n+' (y='+s.y+') ---');
       for(const k of KS){
         await page.evaluate('__hc.vis({curvek:'+k+'})'); await sleep(1300);
@@ -87,7 +87,7 @@ function waterline(im,x){ let best=-1,bestY=null,prev=null;
       return { greenPx:px, topRow:top, rows:(top!==null?bot-top+1:0) }; };
     for(const [nm,x,z,pitchYaw] of [['shore join',isle.x+isle.R-22,isle.z,Math.PI],['out at sea',isle.x+isle.R+190,isle.z,Math.PI],['inland',isle.x+Math.round(isle.R*0.42),isle.z,Math.PI/2]]){
       await page.evaluate('__hc.tpExact('+x+','+z+','+(P.sea+16)+')'); await sleep(2800);
-      await page.evaluate('__hcBR.look('+pitchYaw+',0.012)'); await sleep(1600);
+      await page.evaluate('__hc.lookYP('+pitchYaw+',0.012)'); await sleep(1600);
       console.log('  '+nm.padEnd(11)+' treeline '+JSON.stringify(await green())+'  anchor '+JSON.stringify(await page.evaluate('__hc.treelineAnchor()')));
     }
     console.log('  frames: bench/results/curvek-shore-*.png and curvek-elevation-*.png');

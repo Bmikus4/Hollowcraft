@@ -57,7 +57,7 @@ const FG=async(page,file)=>page.evaluate(async(src)=>{
     const th=b.bearing*Math.PI/180, cs=Math.cos(th), sn=Math.sin(th);
     await page.evaluate('__hc.dayLock('+f+')');
     await page.evaluate('__hc.tp('+Math.round(500+cs*(b.coast-6))+','+Math.round(0+sn*(b.coast-6))+')'); await sleep(8000);
-    await page.evaluate('__hcBR.look('+Math.atan2(-cs,-sn).toFixed(4)+',-0.05)'); await sleep(2500);
+    await page.evaluate('__hc.lookYP('+Math.atan2(-cs,-sn).toFixed(4)+',-0.05)'); await sleep(2500);
     const shoot=async(tag,pre)=>{
       if(pre) console.log('  pre:', JSON.stringify(await page.evaluate(pre).catch(e=>({err:String(e.message||e).slice(0,120)}))).slice(0,150));
       await sleep(2500);

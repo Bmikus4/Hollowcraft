@@ -67,7 +67,7 @@ const BANDS=async(page,file)=>page.evaluate(async(src)=>{
       return bands;
     };
     // look slightly down at the horizon so the frame is half sky, half ground
-    await page.evaluate('__hcBR.look(0.6,-0.06)').catch(()=>{}); await sleep(1500);
+    await page.evaluate('__hc.lookYP(0.6,-0.06)').catch(()=>{}); await sleep(1500);
     for(const f of [0.44,0.48,0.50,0.52,0.55,0.58,0.62,0.68,0.75,0.86,0.92,0.96])
       await shoot('h'+String(f).replace('.',''),f,null);
     await browser.close();

@@ -142,13 +142,6 @@ async function openGame(ctx, base, q, errs){
     r=await run('/kill mobs'); say('/kill mobs',r);
     ok('/kill mobs reports a count', /killed \d+/.test(String(r.out)), String(r.out));
 
-    // /backrooms in and out
-    r=await run('/backrooms'); say('/backrooms',r);
-    await sleep(2500);
-    const inBR=await page.evaluate('(()=>{ try{ return __hc.st().brInside===true || (__hc.probe().x>50000); }catch(e){ return false; } })()');
-    r=await run('/backrooms exit'); say('/backrooms exit',r);
-    await sleep(1500);
-    ok('/backrooms entered and exited', inBR===true, inBR);
 
     console.log('\n[3] errors and unknown commands read as errors');
     r=await run('/nonsense'); say('/nonsense',r);

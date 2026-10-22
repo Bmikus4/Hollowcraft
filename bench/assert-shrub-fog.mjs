@@ -67,10 +67,10 @@ function ok(name, cond, detail){ checks++; if(!cond){ fails++; console.log('  FA
     // AIM BY FEEDBACK. Two harnesses in this repo photographed the wrong direction because the yaw convention was guessed.
     const aim = await page.evaluate(`(async()=>{ const f=()=>new Promise(r=>requestAnimationFrame(()=>r()));
       const t=`+JSON.stringify(spot.pairs[1].grass)+`; let best=null;
-      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hcBR.look(yaw,0.0); await f(); await f();
+      for(let i=0;i<32;i++){ const yaw=i/32*Math.PI*2; __hc.lookYP(yaw,0.0); await f(); await f();
         const s=__hc.screenOf(t.x+0.5,t.top+0.5,t.z+0.5);
         if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw:+yaw.toFixed(3),off:+off.toFixed(0)}; } }
-      if(best){ __hcBR.look(best.yaw,0.0); await f(); await f(); } return best; })()`);
+      if(best){ __hc.lookYP(best.yaw,0.0); await f(); await f(); } return best; })()`);
     ok('the pillars are on screen', !!aim, aim);
 
     // PIN THE SCENE. Foliage has vertex wind: between the clear frame and the foggy one the bush sways, a fixed set of pixels

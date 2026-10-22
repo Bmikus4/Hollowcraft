@@ -6,7 +6,7 @@
 // shader cache and a loaded world. The reported figure is the median of the PER-PAIR deltas, which cancels
 // drift that hits both sides equally, plus a sign test so a consistent small win is not dismissed as noise.
 //
-//   node bench/perf-ab.mjs --flag brMergeRigid --scenes B1,B3,B4,B6 --pairs 5
+//   node bench/perf-ab.mjs --flag streamBudgetMs --scenes B1o,B3o --pairs 5
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import http from 'node:http';
@@ -23,11 +23,9 @@ const arg = (k,d)=>{ const i=argv.indexOf('--'+k); return i>=0 ? argv[i+1] : d; 
 const FLAG   = arg('flag','brMergeRigid');
 const ON     = JSON.parse(arg('on','true'));
 const OFF    = JSON.parse(arg('off','false'));
-const SCENES = arg('scenes','B1,B3,B4,B6').split(',');
+const SCENES = arg('scenes','B1o,B3o').split(',');
 const PAIRS  = +arg('pairs',5);
 const DUR    = arg('dur',null);            // override scene duration, seconds
-const REBUILD= arg('rebuild','1')!=='0';   // build-time flags need the environment  rebuilt between sides
-const BRSEED = +arg('brseed',20260728);
 // Frames to burn before the ring buffer starts counting. A rebuild leaves several hundred fresh buffers to be
 // uploaded on their first draw, and that transient is not what either side of the comparison is about.
 const WARM   = +arg('warm', 400);
@@ -37,7 +35,6 @@ function waitHttp(url,t=20000){ return new Promise((res,rej)=>{ const t0=Date.no
   (function poll(){ const rq=http.get(url,r=>{r.resume();res();}); rq.on('error',()=>{ if(Date.now()-t0>t)rej(new Error('down')); else setTimeout(poll,250); }); })(); }); }
 function findBrowser(){ for(const p of ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe']) if(fs.existsSync(p)) return p; throw new Error('no browser'); }
 
-const WORLD_OF = s => s.endsWith('o') ? 'over' : (s==='B6' ? 'portal' : 'br');
 
 async function runScene(page, scene, durOverride){
   const opts = durOverride ? `{dur:${durOverride}, warmFrames:${WARM}}` : `{warmFrames:${WARM}}`;
@@ -65,27 +62,18 @@ const med = a => { const s=a.slice().sort((x,y)=>x-y); return s.length%2 ? s[(s.
       args:['--enable-gpu','--ignore-gpu-blocklist','--use-angle=d3d11','--mute-audio','--disable-gpu-vsync','--disable-frame-rate-limit']});
     const page=await (await browser.newContext({viewport:{width:1920,height:1080},deviceScaleFactor:1})).newPage();
     page.on('pageerror',e=>console.log('PAGEERROR:',String(e.message||e).slice(0,200)));
-    await page.goto(base+'/index.html?perf=1&debug=1&t=210&brseed='+BRSEED,{waitUntil:'load',timeout:120000});
+    await page.goto(base+'/index.html?perf=1&debug=1&t=210',{waitUntil:'load',timeout:120000});
     await page.waitForFunction(`(()=>{try{return window.__hc&&__hc.st().started===true;}catch(e){return false;}})()`,null,{timeout:120000});
     await page.waitForFunction(`(()=>{try{return document.getElementById('load').style.display==='none';}catch(e){return false;}})()`,null,{timeout:180000});
     await page.evaluate(`window.__hcPERF.arm()`);
     await sleep(2500);
 
-    let world='over';
     for(const scene of SCENES){
-      const want=WORLD_OF(scene);
-      if(want!==world){
-        if(want==='portal'){ await page.evaluate(`window.__hcPERF.spawnDoor()`); await sleep(1500); }
-        if(want==='br'){ await page.evaluate(`window.__hcPERF.enterBR()`); await sleep(3500); }
-        if(want==='over' && world!=='over'){ await page.evaluate(`window.__hcPERF.exitBR()`); await sleep(2000); }
-        world=want;
-      }
       const A=[], B=[];
       // one throwaway pair first: the very first run of a scene carries its shader compiles and cache misses
       for(let p=0; p<PAIRS+1; p++){
         for(const side of ['A','B']){
           await page.evaluate(`window.__hcPERF.set(${JSON.stringify(FLAG)}, ${JSON.stringify(side==='A'?OFF:ON)})`);
-          if(REBUILD && want!=='over'){ await page.evaluate(`window.__hcPERF.rebuildEnv()`); await sleep(3000); }
           const r = await runScene(page, scene, DUR);
           if(!r) { console.log('  no result', scene, side); continue; }
           if(p===0) continue;                                   // warm pair, discarded
@@ -126,10 +114,6 @@ const med = a => { const s=a.slice().sort((x,y)=>x-y); return s.length%2 ? s[(s.
       const show = (tag,w)=>{ console.log('  worst '+tag+':'); for(const f of w)
         console.log('    '+f.ms+' ms (gpu '+f.gpu+', prog '+f.programs+') '+JSON.stringify(f.breakdown)); };
       show('OFF', rec.aWorst); show('ON ', rec.bWorst);
-      if(REBUILD && want!=='over') console.log('  NOTE: p99/max/>12ms above are NOT trustworthy for build-time flags — this'
-        + ' harness tears down and rebuilds ' + 'the loaded chunks before every run, and that churn produces long frames on'
-        + ' BOTH sides that gameplay never sees. Take the tail from bench/perf-run.mjs, which enters once. Medians and draw'
-        + ' counts are measured after ' + WARM + ' warm frames and are fine.');
     }
     const f=path.join(OUT,`perf-ab-${FLAG}.json`);
     fs.writeFileSync(f, JSON.stringify(out,null,2));

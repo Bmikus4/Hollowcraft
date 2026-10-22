@@ -30,7 +30,7 @@ await sl(4500);
 // Straight in front of the door face, 3 blocks off, at handle height. yaw 0 faces -z in the player's convention.
 await pg.evaluate(`(()=>{ __hc.tpExact(${built.x}, ${built.z}-3, ${built.y}+1); })()`);
 await sl(3000);
-await pg.evaluate('__hcBR.look(0,0)'); await sl(1800);
+await pg.evaluate('__hc.lookYP(0,0)'); await sl(1800);
 await pg.screenshot({path:path.join(OUT,'vault-wheel.png')});
 console.log('  shot taken');
 await br.close();}finally{try{sv.kill();}catch(e){}}})().catch(e=>{console.error(e);process.exit(1);});

@@ -79,10 +79,10 @@ function ok(label, cond, got){ checks++; if(!cond)fails++; console.log('  '+(con
       const tx=${site.spot.x}+0.5, ty=${site.gy}+9, tz=${site.spot.z}+0.5;   // 9 up: the nave roof, not the plinth and not the dome
       let best=null;
       for(let i=0;i<48;i++){ const yaw=i/48*Math.PI*2;
-        for(const pit of [-0.20,-0.10,0.0,0.08]){ __hcBR.look(yaw,pit); await f(); await f();
+        for(const pit of [-0.20,-0.10,0.0,0.08]){ __hc.lookYP(yaw,pit); await f(); await f();
           const s=__hc.screenOf(tx,ty,tz);
           if(s.onScreen){ const off=Math.hypot(s.px-s.w/2,s.py-s.h/2); if(!best||off<best.off) best={yaw:+yaw.toFixed(3),pit,off:+off.toFixed(0)}; } } }
-      if(best){ __hcBR.look(best.yaw,best.pit); await f(); await f(); }
+      if(best){ __hc.lookYP(best.yaw,best.pit); await f(); await f(); }
       return best; })()`);
     console.log('  framed the cathedral from 96 blocks out and 44 up: '+JSON.stringify(framed));
     ok('the cathedral could be framed at all', !!framed, framed);
@@ -107,7 +107,7 @@ function ok(label, cond, got){ checks++; if(!cond)fails++; console.log('  '+(con
       for(let i=0;i<10;i++){ await sleep(2500); const c=await page.evaluate('__hc.church()');
         console.log('   t+'+((i+1)*2.5).toFixed(1)+'s  done='+c.done); if(c.done) break; }
       const ch1 = await page.evaluate('__hc.church()');
-      await page.evaluate('__hcBR.look(0,-0.05)'); await sleep(900);
+      await page.evaluate('__hc.lookYP(0,-0.05)'); await sleep(900);
       await page.screenshot({ path: path.join(OUT,'cathedral-church.png') });
       ok('the chapel built once its area streamed', ch1 && ch1.done===true, ch1&&ch1.done);
     } else {

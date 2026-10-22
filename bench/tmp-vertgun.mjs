@@ -45,8 +45,8 @@ const findBrowser=()=>['C:/Program Files/Google/Chrome/Application/chrome.exe','
       console.log('== '+tag+'  '+b);
     };
     await shoot('revolver-sea','__hc.sel(0)');
-    await shoot('revolver-inland','__hcBR.look(2.2,-0.05)');
-    await shoot('torch-sea','(__hc.sel(1), __hcBR.look(0.6,-0.06))');
+    await shoot('revolver-inland','__hc.lookYP(2.2,-0.05)');
+    await shoot('torch-sea','(__hc.sel(1), __hc.lookYP(0.6,-0.06))');
     // BUILD THE WALL THE PROBE IS LOOKING FOR. If a block-out looks like Ben's frame, the tilt is the fault and no
     // amount of hunting for where he was standing is needed; if it does not, the vertical hold is something else.
     await shoot('revolver-wall','(()=>{__hc.sel(0); const o=[]; for(let dy=0;dy<3;dy++) for(let dx=-2;dx<=2;dx++) o.push(__hc.setBlock(dx,dy,-1,"cobble")); return o.length;})()');

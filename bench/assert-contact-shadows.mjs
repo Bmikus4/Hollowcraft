@@ -122,8 +122,8 @@ function box(file,px,py,rad){
     console.log(`  sky band ${skyMean(sOff)} -> ${skyMean(sOn)}`);
     check('nothing is drawn in the sky', Math.abs(skyMean(sOn)-skyMean(sOff)) < 0.6, `${skyMean(sOff)} -> ${skyMean(sOn)}`);
     // ONE DRAW CALL, whatever the creature count.
-    await page.evaluate(`__hc.contactShadows({on:false})`); await sleep(350); const dOff=await page.evaluate(`__hcBRX.drawProbe()`);
-    await page.evaluate(`__hc.contactShadows({on:true})`);  await sleep(350); const dOn =await page.evaluate(`__hcBRX.drawProbe()`);
+    await page.evaluate(`__hc.contactShadows({on:false})`); await sleep(350); const dOff=await page.evaluate(`__hcPERF.drawProbe()`);
+    await page.evaluate(`__hc.contactShadows({on:true})`);  await sleep(350); const dOn =await page.evaluate(`__hcPERF.drawProbe()`);
     const live=(await page.evaluate(`__hc.contactShadows()`)).live;
     console.log(`  draws ${dOff.calls} -> ${dOn.calls} for ${live} creatures`);
     check('one draw call for all of them', dOn.calls-dOff.calls<=1 && live>=1, `${dOff.calls} -> ${dOn.calls}, ${live} live`);

@@ -19,7 +19,7 @@ const br=["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe","C:\\Prog
     await pg.evaluate("__hc.tpExact("+(I.x+I.R+700)+","+I.z+","+(P.sea+120)+")"); await sl(3500);
     for(const [nm,t,pitch] of [["day-down",0.30,-0.85],["day-level",0.30,-0.05],["night-down",0.72,-0.85],["night-level",0.72,-0.05]]){
       await pg.evaluate("__hc.setTime("+t+")"); await sl(1200);
-      await pg.evaluate("__hcBR.look(1.6,"+pitch+")"); await sl(1500);
+      await pg.evaluate("__hc.lookYP(1.6,"+pitch+")"); await sl(1500);
       await pg.screenshot({path:path.join(OUT,"skydiv-"+nm+".png")});
       console.log("  shot "+nm); }
     await b.close(); } finally { try{srv.kill();}catch(e){} }
