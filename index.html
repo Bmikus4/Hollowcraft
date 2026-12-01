@@ -10112,7 +10112,12 @@ const waterMat = new THREE.ShaderMaterial({
         float p0=dot(D0,ap)*0.35+uTime*0.9*still, p1=dot(D1,ap)*0.6+uTime*1.15*still, p2=dot(D2,ap)*1.3+uTime*1.6*still, p3=dot(D3,ap)*2.4+uTime*2.1*still;
         y+=sin(p0)*0.14+sin(p1)*0.09+sin(p2)*0.045+sin(p3)*0.02;
         y=min(y,0.10);   // CLAMP crests below the block top (rest surface sits 0.12 under it) → waves never rise over adjacent land
+        // A PUDDLE (aTop 2, see _pudBuild) IS A SHEET TWO CENTIMETRES OVER THE GRASS: the sea's troughs reach 0.29 under the rest
+        // surface, which for voxel water is a block of depth and for a puddle was the ground — the quad spent most of each second
+        // inside the block it lay on (Ben 30 Nov: "water pooling up through the ground in 2x2 grids"). Its ripple only ever rises.
+        if(aTop>1.5){ y=0.012*(1.0+sin(p1))+0.004*(1.0+sin(p3)); }
         n+=D0*cos(p0)*0.14*0.35+D1*cos(p1)*0.09*0.6+D2*cos(p2)*0.045*1.3+D3*cos(p3)*0.02*2.4;
+        if(aTop>1.5) n*=0.3;
         p.y+=y; wp.y+=y; vN=normalize(vec3(-n.x,1.0,-n.y)); vCrest=clamp(y/0.20,0.0,1.0);
       } else { vN=vec3(0.0,1.0,0.0); vCrest=0.0; }
       // ---- THE WORLD CURVE (Ben 07-29: "water should render 20 blocks out with a subtle world curve at its edge") ----
@@ -15430,7 +15435,10 @@ function updateSky(dt){
   updateHorizon();
   updateWaypoint();   // the axis is redrawn from the player's live position, so it belongs on the frame clock
   _wpDialFrame();     // and so does the A-to-B circle: A slides along the shore and r changes as he walks
-  if(!_pinBooted){ _pinBooted=true; _pinEnsure(); if(_pinLoad()) _pinRebuild(); }
+  // A DEFAULT TREELINE. The list is per browser (localStorage), so a new origin — the NUC server, a fresh profile — showed no
+  // coast pines at all (Ben 30 Nov: "cant see the island trees"; no browser on this PC held a list). Nothing stored means the
+  // ring below; /pines keeps editing it and saves as before.
+  if(!_pinBooted){ _pinBooted=true; _pinEnsure(); if(!_pinLoad()){ _pinAt=[]; for(let d=0; d<360; d+=15) _pinAt.push(d); _pinOv=[]; } if(_pinAt.length) _pinRebuild(); }
   _pinPlace();        // the backdrop holds its bearing as the player walks, so it tracks the camera each frame
   // THE OCEAN MAY NOT BE ABLE TO KILL THE SKY. This call sits INSIDE updateSky, so anything it throws aborts every
   // line of sky work after it — the dome stops being moved to the camera and stops being given the hour, which reads
@@ -17045,6 +17053,12 @@ function achPoll(dt){ _achT+=dt; if(_achT<0.7)return; _achT=0; if(player.creativ
     // branch of updateIntro and _flyKeys are left in place and are DELIBERATELY unreachable from here: that is a
     // decision, not the bug it looks like. Setting this true is the whole of putting the flythrough back.
     _playAt=performance.now(); _introFly=false;
+    // THE OVERLAY'S RELEASE IS PER PLAY, NOT PER BOOT. The gate's own completion (icons, warm, the spawn chunk) runs behind
+    // the MENU and ends in _circleHide(), which set _circleDone for good; a Play after that point re-raised the plate through
+    // _sigilShow() and nothing could lower it again or call introRelease(): the hold was permanent, the sigil stayed up, and
+    // every creature update sat behind intro.active (30 Nov: "the wretch never appears, spawn eggs don't work"). The gate
+    // used to take ~11 s on this machine, so only a slow click on the menu reached it; at 4 s every click does.
+    _circleDone=false; _readyAt=0; _loadWatchdog=false;
     if(typeof startIntro==='function')startIntro();
     if(RES){ try{ applySave(RES); flashName('the wood remembers you'); }catch(e){ console.error('resume failed',e); _introFly=true; } }   // resume a saved world — wake exactly where you saved
     // PREWARM the seraph boss off the summon path (build model + compile shaders during
@@ -21518,7 +21532,10 @@ function loop(){ try{ const _loopT0=performance.now();
         // THE REST OF THE PRELOAD FINISHES HERE, long after the circle has gone: the icon bake, the overworld
         // prewarm and the material warm. initialReady is what that completion means, and it
         // is deliberately no longer what dismisses the overlay — see _chunksReadyAround.
-        _loadDone(); } } }
+        _loadDone(); } } } }
+  // OUTSIDE the gate's own `if(!initialReady)` block, or it is not independent at all: with the gate finished behind the
+  // menu (initialReady true before Play, measured 30 Nov at 4 s from page load) nothing below ran again, the plate raised at
+  // Play stayed up and introRelease() was never called. The watchdog keeps its own !initialReady test.
   // THE OVERLAY'S OWN RELEASE, ahead of everything else in the gate and independent of it. Everything above sits behind
   // "the spawn chunk is meshed AND every icon is baked AND the shaders are compiled", which is a far longer wait than the
   // ground existing — that is what made the circle outlast its welcome.
@@ -21535,7 +21552,7 @@ function loop(){ try{ const _loopT0=performance.now();
     if((_readyAt && _held>=LOAD_MIN_MS) || _held>LOAD_MAX_MS) _circleHide(); }
     // WATCHDOG. Everything above sits behind `c && c.meshed`, so a spawn chunk that never meshes leaves the player
     // staring at a sigil for ever with no way out. This is the only path that does not depend on the work finishing.
-    if(!initialReady && _playAt && performance.now()-_playAt > LOAD_MAX_MS){ _loadWatchdog=true; _loadDone(); } }
+    if(!initialReady && _playAt && performance.now()-_playAt > LOAD_MAX_MS){ _loadWatchdog=true; _loadDone(); }
   T.end(TID.gate);
   // `adapt` is where applyResolution() lives, and that resizes every render target — the one thing in this stretch that
   // can plausibly cost a frame rather than a microsecond, and it fires on a 75-frame tick that no other scope covers.
@@ -35983,7 +36000,11 @@ function _ffSeat(i){
   for(let tries=0;tries<6;tries++){
     const a=Math.random()*6.283, r=4+Math.random()*(FF_R-4);
     const wx=Math.floor(player.pos.x+Math.cos(a)*r), wz=Math.floor(player.pos.z+Math.sin(a)*r);
-    const gy=groundYAt(wx,wz); if(gy<=CFG.SEA+1) continue;
+    let gy=groundYAt(wx,wz); if(gy<=CFG.SEA+1) continue;
+    // OUT OF THE GROUND FIRST. groundYAt scans down from the column's recorded top, and a mound, a path or a stump laid by
+    // decoration sits above that record: the scan then stops on the buried grass under it and the insect was seated two
+    // blocks inside the hill, where its glow still read through the slope (30 Nov: 8 of 106 seats were inside a solid block).
+    while(gy<WH-1 && isSolid[getBlock(wx,gy,wz)]) gy++;
     const sb=getBlock(wx,gy-1,wz); if(!isGrassBlock(sb)) continue;   // leaf-strewn grass is still the forest floor
     // IN THE WOODS, AND ONLY THERE (Ben 08-04: "lightning bugs should only spawn in the woods"). The comment above always said
     // "a tree within a couple of blocks" and the code never checked it, so they filled every meadow, field and cleared garden on
@@ -36121,8 +36142,14 @@ let _lampFade=300, _lampGone=326, _lampNear=LAMP_NEAR;   // live, so the window 
 let _lampPts=null, _lampPos=null, _lampCol=null, _lampLive=0, _lampT=0, _lampOn=true, _lampCapped=0, _lampHidden=false;
 function _lampRegister(c){
   const k=c.cx+','+c.cz;
-  if(c.emitters&&c.emitters.length){ const a=new Array(c.emitters.length);
-    for(let i=0;i<c.emitters.length;i++){ const e=c.emitters[i]; a[i]=[e[0],e[1],e[2],e[3],e[4],e[5]]; }   // copied, not referenced: the chunk's own array is rebuilt on every remesh
+  // OPEN TO THE SKY, OR NOT REMEMBERED. The halo is drawn out to camera.far and the terrain only to the render distance, so
+  // past that line nothing occludes it: the dungeon's torches (23 blocks under the hill, 118 blocks from spawn) were the
+  // orange specks seen "through the ground all the time in darkness". A lamp with solid ground over it is never seen from
+  // afar, so it has no halo. Leaves do not count as ground: a lantern under a canopy still reads from the next hill.
+  const open=(e)=>{ const x=Math.floor(e[0]), z=Math.floor(e[2]); for(let y=Math.floor(e[1])+1;y<WH;y++){ const b=getBlock(x,y,z); if(b!==AIR && isSolid[b] && !isLeafId(b)) return false; } return true; };
+  const src=(c.emitters||[]).filter(open);
+  if(src.length){ const a=new Array(src.length);
+    for(let i=0;i<src.length;i++){ const e=src[i]; a[i]=[e[0],e[1],e[2],e[3],e[4],e[5]]; }   // copied, not referenced: the chunk's own array is rebuilt on every remesh
     _lampReg.set(k,a); }
   else _lampReg.delete(k);         // a remesh that finds no lights means they were mined out, not that the chunk went away
 }
@@ -37004,7 +37031,9 @@ function spawnAnimal(){ let _wild=0; for(const a of animals) if(a.type!=='monk')
 function spawnFromEgg(type, h){ h = h || raycastVoxel(); let x,z;
   if(h){ x=h.x+0.5; z=h.z+0.5; } else { const d=lookDir(); x=player.pos.x+d.x*3.5; z=player.pos.z+d.z*3.5; }
   if(type==='wretch'){ const dx=x-player.pos.x, dz=z-player.pos.z, dist=Math.max(8,Math.hypot(dx,dz)), bearing=Math.atan2(dx,dz)*180/Math.PI;
-    HORROR._firstNight=true; if(!wretch.active){ wretch.spawnT=0; if(!spawnWretch(bearing,dist)) wretch.spawnT=0.5; } flashName('something answers the call'); return; }
+    // SUMMONED, like the sigil's (see _summoned at the sigil spawn): the dawn rule in updateWretch sends an unsummoned Wretch
+    // away the frame after it rises, so a daytime egg spawned a creature that was dormant again before placeWretch ever ran.
+    HORROR._firstNight=true; if(!wretch.active){ wretch.spawnT=0; if(spawnWretch(bearing,dist)) wretch._summoned=true; else wretch.spawnT=0.5; } flashName('something answers the call'); return; }
   if(type==='herobrine'){ if(typeof startHaunt==='function')startHaunt(); flashName('a pale watcher stirs — it will show itself, then surrender'); return; }   // begins the Herobrine surrender sequence
   if(type==='ceraphim'){ const gy=groundYAt(x,z); if(typeof beginBossSummon==='function')beginBossSummon(x,gy,z); return; }   // spacetime-rip cutscene → the winged boss tears through at the aimed spot
 
@@ -38910,9 +38939,10 @@ function _pudSiteScan(){
       const lo=Math.min(hN,hS,hW,hE), hi=Math.max(hN,hS,hW,hE);
       if(hi-lo>1.2) continue;
       if(h>lo+0.35) continue;                                      // LOW: at or under its neighbours, so water runs TO it
-      const y=Math.floor(h)+1;
-      const g=getBlock(x, Math.floor(h), z);
-      if(g===AIR || g===WATER) continue;                           // solid ground under it, and not already water
+      let y=Math.floor(h)+1;
+      while(y<WH-1 && isSolid[getBlock(x,y,z)]) y++; while(y>1 && !isSolid[getBlock(x,y-1,z)] && getBlock(x,y-1,z)!==WATER) y--;   // the real top: a path or a mud bed is a block off the noise
+      const g=getBlock(x, y-1, z);
+      if(g===AIR || g===WATER || !isSolid[g]) continue;              // solid ground under it, and not already water
       const prev=_pud.find(p=>p.x===x&&p.z===z);
       keep.push({ x, z, y, fill: prev?prev.fill:0, wet: prev?prev.wet:0 });
     }
@@ -38969,18 +38999,20 @@ function _pudBuild(){
     // round edge, and no part of it over ground it is not level with -- which is both faults at once.
     let r=0.5+1.6*p.fill, ok=false;
     for(; r>=0.5; r-=0.25){
-      ok=true; const ri=Math.ceil(r);
-      for(let cz=-ri; cz<=ri && ok; cz++) for(let cx=-ri; cx<=ri && ok; cx++){
-        if(Math.hypot(cx,cz) > r) continue;
-        const ex=p.x+cx, ez=p.z+cz;
-        if(Math.floor(surfaceH(ex,ez))+1 !== p.y){ ok=false; break; }
+      // THE QUAD IS A SQUARE, so the cells it covers are the square's, corners included: the disc test skipped the four
+      // corner cells of a 2x2 and a corner block one higher stood through the sheet. And the cells are read as BLOCKS, not as
+      // surfaceH: that is the noise height, and a path, a mud bed or a dug step is a block off it (measured: a site at
+      // noise 52 with its real top at 53 drew its sheet inside the grass).
+      ok=true; const c0=Math.floor(p.x+0.5-r), c1=Math.floor(p.x+0.5+r-1e-6), d0=Math.floor(p.z+0.5-r), d1=Math.floor(p.z+0.5+r-1e-6);
+      for(let ez=d0; ez<=d1 && ok; ez++) for(let ex=c0; ex<=c1 && ok; ex++){
+        const ab=getBlock(ex, p.y, ez); if(ab!==AIR && (ab===WATER || isSolid[ab])){ ok=false; break; }   // a tuft or a flower stands in a puddle; a block or more water does not
         const gb=getBlock(ex, p.y-1, ez); if(gb===AIR || gb===WATER || !isSolid[gb]){ ok=false; break; } }
       if(ok) break; }
     p.r = ok? r : 0;                                                  // the radius actually drawn, for __hc.puddles
     if(ok){
       const x0=p.x+0.5-r, x1=p.x+0.5+r, z0=p.z+0.5-r, z1=p.z+0.5+r;
       P.push(x0,y,z0, x1,y,z0, x1,y,z1, x0,y,z1);
-      for(let k=0;k<4;k++){ NM.push(0,1,0); TOPF.push(1); DEP.push(0.35+0.5*p.fill); COLD.push(0.35); FLOW.push(0,0); }
+      for(let k=0;k<4;k++){ NM.push(0,1,0); TOPF.push(2); DEP.push(0.35+0.5*p.fill); COLD.push(0.35); FLOW.push(0,0); }   // aTop 2: a top face that does not wave below its plane (see the water vertex stage)
       IDX.push(n,n+1,n+2, n,n+2,n+3); n+=4; }
   }
   if(_pudMesh){ scene.remove(_pudMesh); _pudMesh.geometry.dispose(); _pudMesh=null; }
@@ -40538,6 +40570,8 @@ function kindInst(kind, anyState){
   return null;
 }
 window.__hc={
+  // QA: the game is a module, so a bench cannot name `animals` or `wretch` from page.evaluate; a direct eval runs in this scope.
+  ev(src){ return eval(src); },
   warmGate(){ return { on:_warmGateOn, gated:_warmGateN, err:_warmGateErr }; },
   progLog(){ return _progLog; },
   lightLog(){ return _lightLog; },

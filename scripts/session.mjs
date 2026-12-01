@@ -36,7 +36,7 @@ if(!NOPERF){
   const f = fs.readdirSync(path.join(ROOT,'bench/results')).filter(n=>n.startsWith('perf-'+label)&&n.endsWith('.json'))[0];
   if(r.code!==0 || !f) die('perf bench failed\n'+r.out.slice(-2000));
   const res = JSON.parse(fs.readFileSync(path.join(ROOT,'bench/results',f),'utf8')).results;
-  perf = Object.fromEntries(Object.entries(res).map(([k,v])=>[k,{fps:v.fpsMedian, low1:v.onePctLow, p99:v.p99Ms}]));
+  perf = Object.fromEntries(Object.entries(res).map(([k,v])=>{ const r=v.summary||v; return [k,{fps:r.fpsMedian, low1:r.onePctLow, p99:r.p99Ms}]; }));   // the bench keeps a scene's numbers under .summary; the first ticket read the scene itself and recorded NaN
   const worst = Math.min(...Object.values(perf).map(v=>v.low1));
   console.log('perf', JSON.stringify(perf));
   const loadLine = (r.out.match(/HOST LOAD \d+% busy[^\n]*/)||[''])[0]; if(loadLine) console.log(loadLine);
