@@ -29178,6 +29178,8 @@ class WebGLRenderer {
 
 			const program = setProgram( camera, scene, geometry, material, object );
 
+			if ( program === null ) return; // HOLLOWCRAFT: still linking, see setProgram
+
 			state.setMaterial( material, frontFaceCW );
 
 			//
@@ -30285,6 +30287,11 @@ class WebGLRenderer {
 				program = getProgram( material, scene, object );
 
 			}
+
+			// HOLLOWCRAFT: with skipUnready set, a program still linking on another thread (KHR_parallel_shader_compile) is not waited
+			// for here -- getUniforms() below would block on getProgramInfoLog, measured 360-550 ms per prop material mid-sprint.
+			// The object is skipped this frame and drawn once the link reports complete. Set only around the live world draw.
+			if ( _this.skipUnready === true && program.isReady() === false ) return null;
 
 			let refreshProgram = false;
 			let refreshMaterial = false;

@@ -13,6 +13,10 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import os from 'node:os';
+// HIGH PRIORITY FOR THE WHOLE BENCH TREE (Chrome inherits the class): this desktop runs other sessions' node work and a browser
+// at the same time, and a p99 measured under their contention is their number, not the game's. Measured 30 Nov: 56% CPU idle load.
+try{ os.setPriority(os.constants.priority.PRIORITY_HIGH); }catch(e){}
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1')), '..');
 const OUT  = path.join(ROOT,'bench','results');
@@ -31,6 +35,7 @@ const DURSCALE = QUICK ? 0.25 : 1;
 const ONLY   = arg('scenes','') ? arg('scenes','').split(',') : null;
 // V6 flag matrix: ?perfoff=all boots with every optimisation restored to its baseline value.
 const PERFOFF= arg('perfoff','');
+const EXTRAQ = arg('q','');   // extra URL query for an A/B, e.g. --q noshadow=1
 
 // scene → what the world has to be in before it can run
 const PLAN = [
@@ -52,8 +57,11 @@ function findBrowser(){
   throw new Error('no Chrome/Edge found');
 }
 
+// HOST LOAD, measured before the browser starts: this desktop runs other sessions' work. A p99 taken at 86% CPU is theirs.
+async function hostLoad(){ const a=os.cpus().map(c=>c.times); await sleep(1500); const b=os.cpus().map(c=>c.times); let busy=0, tot=0; for(let i=0;i<a.length;i++){ const d=k=>b[i][k]-a[i][k]; const idle=d('idle'); const all=d('user')+d('nice')+d('sys')+d('irq')+idle; busy+=all-idle; tot+=all; } return tot?Math.round(100*busy/tot):0; }
 (async()=>{
   fs.mkdirSync(OUT,{recursive:true});
+  const HOST_LOAD = await hostLoad(); console.log('HOST LOAD '+HOST_LOAD+'% busy before launch'+(HOST_LOAD>35?'  !! LOADED: numbers below are contended':''));
   const port = await freePort();
   const server = spawn(process.execPath,[path.join(ROOT,'server.js')],
     {cwd:ROOT, env:{...process.env, PORT:String(port), NO_OPEN:'1'}, stdio:'ignore'});
@@ -62,24 +70,35 @@ function findBrowser(){
   try{
     const base = 'http://127.0.0.1:'+port;
     await waitHttp(base+'/'+FILE);
-    browser = await chromium.launch({ executablePath:findBrowser(), headless:true,
-      args:['--enable-gpu','--ignore-gpu-blocklist','--use-angle=d3d11','--mute-audio',
-            '--disable-frame-rate-limit','--disable-gpu-vsync','--enable-webgl-developer-extensions'] });
-    const ctx = await browser.newContext({ viewport:{width:WIDTH,height:HEIGHT}, deviceScaleFactor:1 });
+    // A PERSISTENT PROFILE, so Chrome's GPU shader cache carries over between runs the way it does between a player's
+    // sessions. Cold, ANGLE compiles every shader executable variant on first use (D3DCompile, 100-450 ms each in the GPU
+    // process, every GL call waiting behind it); a fresh profile per run measured a first launch no returning player sees.
+    // The first run after a cache wipe is the cold one; --cold forces it.
+    const PROFILE = path.join(ROOT,'bench','.profile'); if(has('cold')) fs.rmSync(PROFILE,{recursive:true,force:true});
+        // --headed: a real window with real vsync. Headless presents to a swap chain nothing drains at display rate, so a game
+    // running at 200+ fps fills it and Present blocks the whole GPU process for 100-150 ms at a time (traced 30 Nov): a
+    // stall no player sees. Headed numbers are the ones that describe play; headless ones describe throughput.
+    const HEADED = has('headed');
+    const ctx = await chromium.launchPersistentContext(PROFILE, { executablePath:findBrowser(), headless:!HEADED, viewport:{width:WIDTH,height:HEIGHT}, deviceScaleFactor:1,
+      args:['--enable-gpu','--ignore-gpu-blocklist','--use-angle='+(process.env.ANGLE||'d3d11'),'--mute-audio',
+            ...(HEADED?['--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--disable-background-timer-throttling','--window-position=0,0','--window-size=1936,1120']:['--disable-frame-rate-limit','--disable-gpu-vsync']),'--enable-webgl-developer-extensions'] });
+    browser = ctx;
     const page = await ctx.newPage();
     const pageErrors=[];
+    page.on('framenavigated',f=>{ if(f===page.mainFrame()) console.log('NAV', f.url().slice(0,120)); });
+    page.on('console',m=>{ const t=m.text(); if(/lost|reload|error/i.test(t)) console.log('CONSOLE', t.slice(0,160)); });
     page.on('pageerror',e=>{ const m=String(e.message||e).slice(0,240); pageErrors.push(m); console.log('PAGEERROR:',m); });
 
     // ---- B7 LOAD: cold page load → first interactive frame ----------------------------------------
     const tNav = Date.now();
-    await page.goto(base+'/'+FILE+'?perf=1&debug=1&t=210'+(PERFOFF?('&perfoff='+PERFOFF):''),{waitUntil:'load',timeout:120000});
+    await page.goto(base+'/'+FILE+'?perf=1&debug=1&t=210'+(PERFOFF?('&perfoff='+PERFOFF):'')+(EXTRAQ?('&'+EXTRAQ):'')+(HEADED?'':'&capfps='+arg('cap','120')),{waitUntil:'load',timeout:120000});
     const tLoadEvent = Date.now()-tNav;
     await page.waitForFunction(`(()=>{try{return window.__hc&&__hc.st().started===true;}catch(e){return false;}})()`,null,{timeout:120000});
     const tStarted = Date.now()-tNav;
     await page.waitForFunction(`(()=>{try{return document.getElementById('load').style.display==='none';}catch(e){return false;}})()`,null,{timeout:180000});
     const tInteractive = Date.now()-tNav;
     // time to steady state: 3 consecutive seconds with no frame over 16.6 ms
-    await page.evaluate(`window.__hcPERF.arm()`);
+    try{ await page.evaluate(`window.__hcPERF.arm()`); }catch(e){ console.log('ARM FAILED', String(e).slice(0,120)); console.log('  state:', JSON.stringify(await page.evaluate("[typeof window.__hcPERF, typeof window.__hc, location.href, String(window._loopErr||''), document.readyState]"))); throw e; }
     let tSteady=null;
     for(let i=0;i<60;i++){
       await page.evaluate(`window.__hcPERF.reset()`);
@@ -87,7 +106,7 @@ function findBrowser(){
       const s = await page.evaluate(`window.__hcPERF.live()`);
       if(s && s.over16_6===0){ tSteady = Date.now()-tNav; break; }
     }
-    const B7 = { loadEventMs:tLoadEvent, startedMs:tStarted, firstInteractiveMs:tInteractive, steadyStateMs:tSteady };
+    const B7 = { hostLoadPct:HOST_LOAD, loadEventMs:tLoadEvent, startedMs:tStarted, firstInteractiveMs:tInteractive, steadyStateMs:tSteady };
     console.log('B7 LOAD:', JSON.stringify(B7));
 
     try{ console.log('ICON BAKE:', JSON.stringify(await page.evaluate(`window.__hcPERF.iconCost()`))); }catch(e){}
@@ -103,6 +122,7 @@ function findBrowser(){
       const runs=[];
 
       for(let r=0; r<RUNS+1; r++){
+        if(HEADED){ try{ await page.bringToFront(); }catch(e){} }
         const meta = await page.evaluate(`window.__hcPERF.start(${JSON.stringify(step.id)}, {durScale:${DURSCALE}})`)
           .catch(e=>({err:String(e)}));
         if(!meta || meta.err){ console.log('  START FAILED', step.id, meta&&meta.err); break; }
@@ -114,6 +134,7 @@ function findBrowser(){
           await sleep(250);
         }
         const res = await page.evaluate(`window.__hcPERF.result()`);
+        try{ const rf=await page.evaluate('window.__hcPERF.ref()'); console.log('    pixelScale after '+step.id+' run'+r+': '+rf.pixelScale.toFixed(2)+'  gpuTimers '+rf.gpuTimers); }catch(e){}
         try{ if(res) res.streamUnits = await page.evaluate(`window.__hcPERF.streamUnits(true)`); }catch(e){}
         try{ if(res) res.brainSplit = await page.evaluate(`window.__hcPERF.brainSplit(true)`); }catch(e){}
         try{ if(res) res.genSplit = await page.evaluate(`window.__hcPERF.genSplit(true)`); }catch(e){}

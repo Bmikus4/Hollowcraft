@@ -2511,7 +2511,7 @@ const PERF = {
   //   column, and no column-granularity slicing can divide that. Making this frame budget requires genColumn
   //   itself to get cheaper, or to run off-thread. The resumable machinery is kept behind the flag because it
   //   is the right scaffolding for the off-thread version.
-  genColumnSlice: 0,
+  genColumnSlice: 32,   // 30 Nov: a whole chunk of columns is 3-5 ms and 47 at worst; 32 columns is ~0.6 ms. The July "negative" measurement was taken under the regen storm and does not hold now (B2o >12ms frames 882 -> 433).
   //
   // P9 · preloadSliceMs  (baseline: 5)
   //   How much of each loading-screen frame goes into baking item icons. Measured: the whole icon bake is
@@ -2556,7 +2556,7 @@ const TN = ['input','sim','collision','entities','stream','meshApply','uniforms'
             'brain','wretch','animals','props','drift',
             'fx','gate','adapt','postdraw'];
 const NSYS = TN.length;
-const PROF_RING = 4096;
+const PROF_RING = 4096; const _glBlockRing=new Float32Array(PROF_RING), _glBytesRing=new Float32Array(PROF_RING), _frameStamp=new Float64Array(PROF_RING);   // DIAG: ms of GL calls that blocked this frame (probe-fed)
 const T = (function(){
   const openAt = new Float64Array(NSYS);        // timestamp of the currently-open scope (0 = closed)
   const depth  = new Int32Array(NSYS);          // re-entrancy guard: only the outermost begin/end pair counts
@@ -2588,7 +2588,7 @@ const T = (function(){
            && i!==TID.brain && i!==TID.wretch && i!==TID.animals && i!==TID.props) acc+=cur[i];
       cur[TID.misc] = cpuMs>acc ? cpuMs-acc : 0;
       for(let i=0;i<NSYS;i++){ ring[base+i] = cur[i]; cur[i] = 0; depth[i] = 0; }
-      frames[w] = frameMs; progs[w] = nProg|0;
+      frames[w] = frameMs; progs[w] = nProg|0; _glBlockRing[w]=window.__glBlockAcc||0; window.__glBlockAcc=0; _glBytesRing[w]=window.__glBytesAcc||0; window.__glBytesAcc=0; _frameStamp[w]=performance.now();
       const g = PERF.gpu.acc, b5 = w*5;
       gpuRing[b5] = g[0]+g[1]+g[2]+g[3]; gpuRing[b5+1]=g[0]; gpuRing[b5+2]=g[1]; gpuRing[b5+3]=g[2]; gpuRing[b5+4]=g[3];
       w = (w+1) % PROF_RING; if(n < PROF_RING) n++;
@@ -5130,22 +5130,27 @@ function noTreeHit(wx,wz,reach){ const Z=noTreeZones();
 // every species and every shape at once. A tree too small to have a depth-4 cell has no core at all, which is correct.
 // The trunk counts as outside, so the leaves against it stay transparent.
 // Keys are packed into one number: a Set of strings here cost ~9000 string builds per tree at worldgen.
+let _cgGrid=new Uint8Array(0), _cgQ=new Int32Array(0);
+// Depth is a BFS from the canopy's edge. It used to run on a Set and a Map keyed by packed coordinates and was the single
+// heaviest function in a sprint (4.3 s of 32 s); the canopy is a few hundred cells in a box under 20 on a side, so a byte
+// grid with a one-cell border does the same walk with array reads. Output order and the depth>=4 core rule are unchanged.
 function _canopyEmit(cv, emit, SHELL, CORE){
-  const K=(x,y,z)=>((x+8192)*512+y)*16384+(z+8192);
-  const has=new Set(); for(let i=0;i<cv.length;i+=3) has.add(K(cv[i],cv[i+1],cv[i+2]));
-  // THE WALK IS OVER ALL 26 NEIGHBOURS, not the 6 faces, because that is how a canopy is seen INTO: a diagonal gap
-  // between two leaf cells is a line of sight, so a cell two steps away diagonally is two blocks from the outside and
-  // not four. __hc.shellDepth measures the same Chebyshev distance, so the rule and the measurement of the rule are now
-  // the same thing — a 6-face walk left 17 core cells sitting at measured depth 2.
-  const depth=new Map(), q=[];
-  for(let i=0;i<cv.length;i+=3){ const x=cv[i],y=cv[i+1],z=cv[i+2]; let edge=false;
-    for(let j=0;j<_NB26.length && !edge;j++){ const n=_NB26[j]; if(!has.has(K(x+n[0],y+n[1],z+n[2]))) edge=true; }
-    if(edge){ const k=K(x,y,z); if(!depth.has(k)){ depth.set(k,1); q.push(x,y,z); } } }
-  for(let qi=0; qi<q.length; qi+=3){ const x=q[qi],y=q[qi+1],z=q[qi+2], d=depth.get(K(x,y,z))+1;
-    for(const n of _NB26){ const nx=x+n[0], ny=y+n[1], nz=z+n[2], nk=K(nx,ny,nz);
-      if(!has.has(nk)||depth.has(nk)) continue; depth.set(nk,d); q.push(nx,ny,nz); } }
-  for(let i=0;i<cv.length;i+=3){ const x=cv[i],y=cv[i+1],z=cv[i+2];
-    emit(x,y,z, (depth.get(K(x,y,z))||99)>=4 ? CORE : SHELL, false); }
+  if(!cv.length) return;
+  let x0=1e9,y0=1e9,z0=1e9,x1=-1e9,y1=-1e9,z1=-1e9;
+  for(let i=0;i<cv.length;i+=3){ const x=cv[i],y=cv[i+1],z=cv[i+2]; if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; if(z<z0)z0=z; if(z>z1)z1=z; }
+  const W=x1-x0+3, H=y1-y0+3, D=z1-z0+3, N=W*H*D;
+  if(_cgGrid.length<N){ _cgGrid=new Uint8Array(N); _cgQ=new Int32Array(N); }
+  const g=_cgGrid, q=_cgQ; g.fill(0,0,N);
+  const gi=(x,y,z)=>((z-z0+1)*H+(y-y0+1))*W+(x-x0+1);
+  for(let i=0;i<cv.length;i+=3) g[gi(cv[i],cv[i+1],cv[i+2])]=1;            // 1 = canopy, unvisited; d+1 = canopy at depth d
+  const off=new Int32Array(26); { let k=0; for(let dz=-1;dz<=1;dz++)for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++) if(dx||dy||dz) off[k++]=(dz*H+dy)*W+dx; }
+  let qt=0;
+  for(let i=0;i<cv.length;i+=3){ const p=gi(cv[i],cv[i+1],cv[i+2]); if(g[p]!==1) continue;
+    for(let j=0;j<26;j++){ if(g[p+off[j]]===0){ g[p]=2; q[qt++]=p; break; } } }   // depth 1: touches air
+  for(let qh=0; qh<qt; qh++){ const p=q[qh], d=g[p]+1;
+    for(let j=0;j<26;j++){ const n=p+off[j]; if(g[n]===1){ g[n]=d; q[qt++]=n; } } }
+  for(let i=0;i<cv.length;i+=3){ const x=cv[i],y=cv[i+1],z=cv[i+2], v=g[gi(x,y,z)];
+    emit(x,y,z, (v===1 || v-1>=4) ? CORE : SHELL, false); }                   // never reached = buried = core, as before
 }
 const _NB6=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
 const _NB26=(()=>{ const a=[]; for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++) if(x||y||z) a.push([x,y,z]); return a; })();
@@ -5242,12 +5247,20 @@ function pineEmit(wx,wz,emit){
   emit(wx, h+th+3, wz, LEAF_SHELL, false);
   return true;
 }
-function decorate(c){
+// DECORATE IS THE CHUNK PIPELINE'S HITCH. Measured 30 Nov on the sprint scene: 17.8 ms per chunk on average and 168 ms at worst,
+// against 4.5 ms for the terrain columns, and every chunk paid it inside one frame. So it resumes: c._decoI is how far the
+// flat walk over (dz,dx) got, the deadline is the stream slice's, and a chunk mid-decorate is kept out of neighbors8 until
+// it is done -- otherwise its neighbour meshes without the trees that will reach into it and pays a second mesh when they
+// land. Returns true when finished. ?nodecoslice=1 restores the one-frame decorate for an A/B.
+const _NODECOSLICE=!!Q.get('nodecoslice');
+function decorate(c, deadline){
   // NOTHING GROWS IN A CRATER (Ben 08-04). decorate runs on every chunk build, so a nuked chunk that streams back in was being
   // re-seeded with the same trees, sulfur and litter it had before the warhead — which is most of why the blast looked like it
   // had done nothing but dent the ground.
   // scan an expanded region so trees straddle borders
-  for (let dz=-3; dz<CK+3; dz++) for (let dx=-3; dx<CK+3; dx++){
+  const _W1=CK+6, _N1=_W1*_W1; let _i=c._decoI|0;
+  for (; _i<_N1; _i++){ const dz=((_i/_W1)|0)-3, dx=(_i%_W1)-3;
+    if(_i>(c._decoI|0) && performance.now()>deadline){ c._decoI=_i; return false; }   // every column: one column can be a whole tree
     const wx=c.cx*CK+dx, wz=c.cz*CK+dz;
     if(craters.length && inCrater(wx,wz)) continue;                          // dead ground: no trees, no scrub, no litter
     const h=surfaceH(wx,wz);
@@ -5355,14 +5368,17 @@ function decorate(c){
   // chunk — so every tree rooted 4..10 blocks past a border silently lost the slice of canopy that belongs to THIS
   // chunk. That is the "broken trees" look: vertical bites out of the forest along chunk seams. Sweep the rest of the
   // reach here, trees only (pineAt first: it is the cheap gate, and only ~1 column in 10 is a trunk).
-  for (let dz=-PINE_MAXR; dz<CK+PINE_MAXR; dz++) for (let dx=-PINE_MAXR; dx<CK+PINE_MAXR; dx++){
-    if (dx>=-3 && dx<CK+3 && dz>=-3 && dz<CK+3) continue;         // the loop above already handled the inner band
+  const _W2=CK+2*PINE_MAXR, _N2=_W2*_W2; let _j=Math.max(0,(c._decoI|0)-_N1);
+  for (; _j<_N2; _j++){ const dz=((_j/_W2)|0)-PINE_MAXR, dx=(_j%_W2)-PINE_MAXR;
+    if(_N1+_j>(c._decoI|0) && performance.now()>deadline){ c._decoI=_N1+_j; return false; }
+    if (dx>=-3 && dx<CK+3 && dz>=-3 && dz<CK+3) continue;         // the band above already handled the inner columns
     const wx=c.cx*CK+dx, wz=c.cz*CK+dz;
     const out=Math.max(dx<0?-dx:(dx>=CK?dx-CK+1:0), dz<0?-dz:(dz>=CK?dz-CK+1:0));   // how far outside the chunk this trunk stands
     if (_pineShape(wx,wz).reach < out) continue;                  // two rng calls: most trees out here cannot reach us at all — skip before paying for pineAt's fBm
     if (!pineAt(wx,wz)) continue;
     pineEmit(wx,wz,(bx,by,bz,id,trunk)=>placeSet(c,bx,by,bz,id,trunk));
   }
+  c._decoI=0; return true;
 }
 // fallen driftwood log on the beach — 20% chance per chunk, deterministic from seed
 function beachLog(c){
@@ -5487,18 +5503,22 @@ function _gc(i){ if(!PERF.on) return; const t=performance.now();
 // buries grass — which Ben's own eyes disprove — or that the sweep is not running, and those two look identical from
 // inside the game. __hc.buriedGrass reads it.
 let _buriedGrass=0;
-function generateChunk(c){
-  _gc(0);
-  const step = PERF.genColumnSlice>0 ? PERF.genColumnSlice : CK*CK;
-  let i = c._genI|0;
-  const end = Math.min(CK*CK, i+step);
-  for(; i<end; i++) genColumn(c, i&15, i>>4);
-  if(i < CK*CK){ c._genI=i; _gc(1); _gc(2); _gc(3); _gc(4); _gc(5); _gc(6); return; }   // resume next frame
+function generateChunk(c, deadline){
+  _gc(0); if(_NODECOSLICE || !(deadline>0)) deadline=Infinity;
+  if(!c.generated){   // a chunk back here to finish its decorate keeps its columns: re-running them erased the trees placed so far
+    const step = PERF.genColumnSlice>0 ? PERF.genColumnSlice : CK*CK;
+    let i = c._genI|0;
+    const end = Math.min(CK*CK, i+step);
+    for(; i<end; i++) genColumn(c, i&15, i>>4);
+    if(i < CK*CK){ c._genI=i; _gc(1); _gc(2); _gc(3); _gc(4); _gc(5); _gc(6); return; }   // resume next frame
+  }
   c._genI=0;
-  c.generated=true;                        // mark before decorate (uses getBlock)
-  _worldRev++;                             // the occupancy volume was built from a world that did not include this chunk yet — see buildOccVolume
+  if(!c.generated){ c.generated=true;      // mark before decorate (uses getBlock)
+  _worldRev++; }                             // the occupancy volume was built from a world that did not include this chunk yet — see buildOccVolume
   _gc(1);
-  oreVeins(c); _gc(2); decorate(c); _gc(3); beachLog(c); _gc(4); enrichTerrain(c);
+  if(!c._oreDone){ oreVeins(c); c._oreDone=true; } _gc(2);
+  if(!decorate(c, deadline)){ c.decorating=true; _gc(3); _gc(4); _gc(5); _gc(6); return; }   // out of slice: resume next frame
+  c.decorating=false; _gc(3); beachLog(c); _gc(4); enrichTerrain(c);
   _gc(5);
   // NO GRASS UNDER A ROOF (Ben 08-17: "grass blocks cannot spawn under other grass blocks, they should be dirt").
   // The column pass never puts grass anywhere but the top — `y<h` is dirt and only `y===h` gets the surface choice —
@@ -5771,7 +5791,7 @@ function buildLightTexture(c){
     t.format=THREE.RedFormat; t.type=THREE.UnsignedByteType; t.minFilter=THREE.LinearFilter; t.magFilter=THREE.LinearFilter;
     t.wrapR=t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping; t.unpackAlignment=1; c.light3D=t; }
   c.light3D.userData.tintCol = LIGHT_PAL[_dom] || LIGHT_PAL[0];   // read by _chunkMat, so a re-bake that changes the dominant light re-tints the chunk on its next material bind
-  c.light3D.needsUpdate=true;
+  c.light3D.needsUpdate=true; if(PERF.on) _l3dLog.push(performance.now());
 }
 const _emptyLight3D = (()=>{ const t=new THREE.Data3DTexture(new Uint8Array(1), 1,1,1); t.format=THREE.RedFormat; t.type=THREE.UnsignedByteType; t.needsUpdate=true; return t; })();   // fallback sampled by chunks with no nearby light
 
@@ -5802,7 +5822,7 @@ let _occOx=1e9, _occOy=0, _occOz=1e9, _occValid=false, _occBuilds=0, _occMs=0, _
 // had arrived. So the world carries a revision — bumped where a chunk finishes generating and where any block is
 // edited — and the volume rebuilds when the revision it was built at is stale. Throttled, because during streaming
 // the revision changes many times a second and a full fill is ~8.5 ms.
-let _worldRev=0, _occRev=-1, _occNextT=0;
+let _worldRev=0, _occRev=-1, _occNextT=0; const _skyMax=[0,0,0];
 const _occTex = (()=>{ const t=new THREE.Data3DTexture(_occData, OCC_N, OCC_N, OCC_N);
   t.format=THREE.RedFormat; t.type=THREE.UnsignedByteType;
   t.minFilter=THREE.NearestFilter; t.magFilter=THREE.NearestFilter;   // point sampling: a marcher asks "is this cell solid", not "what is the average around here"
@@ -5837,7 +5857,7 @@ function buildOccVolume(force){
         if(b!==AIR && isOpaque[b]) _occData[base + y*OCC_N] = 255; } } }
   _occOx=ox; _occOy=oy; _occOz=oz; _occValid=true; _occBuilds++;
   _occRev=_worldRev;
-  _occTex.needsUpdate=true;
+  _occTex.needsUpdate=true; if(PERF.on) _occLog.push(performance.now());
   _occMs=performance.now()-t0;
   _occNextT=performance.now()+250;   // at most four full fills a second while chunks stream
   return true;
@@ -6050,6 +6070,7 @@ function packFace(id,tile,sky,back){ return 1 + (back?1:0) + (tile<<1) + (sky<<1
 // REUSED mesh scratch — the mesher writes vertices straight into these typed arrays instead of growing boxed
 // JS arrays and reconverting them every chunk. That per-chunk allocate-and-discard was the main GC-churn source
 // behind the random streaming micro-stutters. Grows on demand for a pathological chunk; otherwise never allocates.
+let _gmState=null, _meshDeadline=Infinity; const _NOMESHSLICE=!!Q.get('nomeshslice');   // see greedyMesh: a pass in progress and the frame's mesh deadline
 let _mCap=1<<17;                       // vertex capacity (131072) — plenty for a dense chunk
 let _mP=new Float32Array(_mCap*3), _mN=new Float32Array(_mCap*3), _mU=new Float32Array(_mCap*2), _mT=new Float32Array(_mCap), _mK=new Float32Array(_mCap), _mC=new Float32Array(_mCap), _mW=new Float32Array(_mCap);
 function _growMesh(){ _mCap*=2;
@@ -6236,7 +6257,15 @@ let _SPRIGS_ON = true;      // __hc.sprigs(false) + a remesh drops the canopy fr
 let _SPRIG_FACE_N = true;   // __hc.sprigNormals(false) + a remesh is the A/B for the canopy sprig's own face normal
 let _LEAF_UV_MIRROR = true;   // __hc.leafUV(false) + a world remesh is the A/B for the per-layer tile mirror below
 let _TRANS_ON=true;   // __hc.transitions(false) + a world remesh is the A/B
+// A CHUNK MESH WAS ONE FRAME, 26 ms ON AVERAGE AND 55 AT WORST, and it was the largest hitch left after the generator
+// was sliced (30 Nov: 327 of the sprint's 517 frames over 12 ms were streaming). The greedy walk is a sequence of
+// independent 2-D slices, so it stops at a slice boundary when the frame's mesh deadline has passed and picks up there
+// next frame: _gmState carries (chunk, pass, axis, slice, vertices so far) and the shared scratch keeps the quads already
+// written. Only the single staged chunk ever meshes, so the snapshot and the scratch stay its own between frames. A pass
+// in progress returns undefined; null still means an empty pass. ?nomeshslice=1 restores the one-frame mesh for an A/B.
 function greedyMesh(c, pass){
+  if(_gmState && (_gmState.c!==c || _gmState.pass!==pass)) _gmState=null;   // a different build began: the partial is void
+  const _resume=_gmState; let _firstSlice=true;
   _transInit(); if(!_edgeGrass[BID.grass]) _edgeGrassInit(); _autumnInit();   // all three read the registry, which is built after this function is defined
   const cx0=c.cx*CK, cz0=c.cz*CK;   // the world column, for a hash that is continuous across chunk borders
   // pass: 'opaque' | 'cutout'
@@ -6247,7 +6276,7 @@ function greedyMesh(c, pass){
   // position, so neighbouring leaf cubes move together as a mass and no gaps open between them, and 0.55 of a 0.10
   // amplitude is five centimetres, which is a breath rather than a wobble.
   const _windQ = (pass==='leaf') ? 0.55 : 0;
-  let _vn=0;                           // vertices written into the shared scratch this call
+  let _vn=_resume?_resume.vn:0;        // vertices written into the shared scratch so far
   const g=_sg;                         // padded-snapshot reads (snapshotChunk(c) ran in buildChunkMeshes) — NOT world getBlock
   const isSrc = pass==='opaque'
       ? (id)=> id!==AIR && isOpaque[id]
@@ -6262,12 +6291,14 @@ function greedyMesh(c, pass){
       ? (nid)=> isOpaque[nid]                          // LEAVES ARE SEEN THROUGH EACH OTHER (Ben 08-05: "make sure that oak leaves can be seen behind eachother"). Culling leaf-leaf faces meshed only the canopy SHELL, which was right while leaves were opaque; now that the tile is a real cutout the layers behind a hole had no faces at all and a tree was one leaf deep. Every leaf-leaf boundary is a face again — this is the game's biggest alpha-tested fill sink, so it is measured, not assumed (bench/tmp-leaf-holes.mjs, __hc.treeCensus)
       : (nid, sid)=> isOpaque[nid] || nid===sid;       // glass: hidden by opaque or adjacent same
   const x=[0,0,0], q=[0,0,0];
-  for (let d=0; d<3; d++){
+  for (let d=_resume?_resume.d:0; d<3; d++){
     const u=(d+1)%3, v=(d+2)%3;
     const dU=DIMS[u], dV=DIMS[v], dD=DIMS[d];
     q[0]=q[1]=q[2]=0; q[d]=1;
     const mask=_meshMask;   // reused scratch (see decl); every cell in [0,dU*dV) is written before read on each slice
-    for (x[d]=-1; x[d]<dD; ){
+    for (x[d]=(_resume&&_resume.d===d)?_resume.xd:-1; x[d]<dD; ){
+      if(!_firstSlice && performance.now()>_meshDeadline){ _gmState={c,pass,d,xd:x[d],vn:_vn}; return undefined; }   // one slice per call at least
+      _firstSlice=false;
       let n=0;
       for (x[v]=0; x[v]<dV; x[v]++){
         for (x[u]=0; x[u]<dU; x[u]++, n++){
@@ -6361,6 +6392,7 @@ function greedyMesh(c, pass){
       }
     }
   }
+  _gmState=null;
   if (!_vn) return null;
   const geo=new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(_mP.slice(0,_vn*3),3));   // slice = the one tight copy that becomes the GPU buffer (the boxed-array churn is gone)
@@ -6540,8 +6572,11 @@ const KELP_DENSITY=0.68, KELP_SWAY=1.35;   // 0.45 is now the density INSIDE a b
 //   CLOSER TO SHORE is the ramp starting at depth 1 instead of 2 — kelp can now begin one block down, which is where the water
 //     first covers it, and the squared ramp is what keeps it from being common there.
 const KELP_PATCH_F=0.085, KELP_PATCH_LO=-0.12, KELP_PATCH_HI=0.14, KELP_DEPTH_FULL=5;
+// foliageMesh RESUMES LIKE greedyMesh (30 Nov): the cross-block walk and the sprig walk are each a loop over y, checked against
+// the frame's mesh deadline one row at a time; the arrays being filled ride on the chunk (c._fmS) until the geometry is
+// built. undefined = not finished, null = nothing to draw. Measured 16.5 ms at worst as one unit.
 function foliageMesh(c){
-  const P=[], NM=[], UVB=[], TL=[], SK=[], WIND=[], CAN=[];
+  const S=c._fmS||(c._fmS={ph:0,ly:0,sprigs:0,P:[],NM:[],UVB:[],TL:[],SK:[],WIND:[],CAN:[]}); const P=S.P, NM=S.NM, UVB=S.UVB, TL=S.TL, SK=S.SK, WIND=S.WIND, CAN=S.CAN; let _first=true;
   const cx0=c.cx*CK, cz0=c.cz*CK;
   const g=(lx,ly,lz)=>c.blocks[idx(lx,ly,lz)];
   const quad=(x,y,z,ax,az,tile,sky,wind,hh,nrm)=>{
@@ -6567,7 +6602,8 @@ function foliageMesh(c){
   };
   // Gated per source, not once for the function: a chunk that is all sea has no cross blocks and must not pay for the
   // full WH x 16 x 16 scan looking for them, and a chunk of dry meadow must not pay for the kelp column walk.
-  if(c.hasCross) for (let ly=0;ly<WH;ly++) for (let lz=0;lz<CK;lz++) for (let lx=0;lx<CK;lx++){
+  if(c.hasCross && S.ph===0) for (let ly=S.ly;ly<WH;ly++){ if(!_first && performance.now()>_meshDeadline){ S.ly=ly; return undefined; } _first=false;
+    for (let lz=0;lz<CK;lz++) for (let lx=0;lx<CK;lx++){
     const id=g(lx,ly,lz); if (id===AIR||blockCat[id]!=='cross') continue;
     // NO FLOATING FOLIAGE (Ben 07-20): grass, ferns and flowers only render with solid ground under them, because the
     // fault that rule fixed was a meadow hanging in the air over a dug-out hole.
@@ -6588,7 +6624,8 @@ function foliageMesh(c){
     const hh=B[id].tall2?2:1;   // 2-block-high meadow grass stretches its cross quads (and sways harder — wind scales with the uv it feeds)
     quad(lx+0.5+jx, ly, lz+0.5+jz, 0.85,0.85, tile, sky, wind*hh, hh);
     quad(lx+0.5+jx, ly, lz+0.5+jz, 0.85,-0.85, tile, sky, wind*hh, hh);
-  }
+  }}
+  if(S.ph===0){ S.ph=1; S.ly=1; _first=true; }
   // ---- #68 STAGE 2: LEAFY FOLIAGE ON EVERY EXPOSED SURFACE OF A TREE ---------------------------------------------
   // Ben 08-05: "creating a textured leafy foliage to be placed on the outside of EVERY surface of a tree". A canopy
   // made of cubes has a cube's silhouette however good the tile on it is — the edge is a straight line and a stair-step
@@ -6603,7 +6640,7 @@ function foliageMesh(c){
   // fur coat, and the tree stops reading as leaves and starts reading as moss. The hash is in WORLD coordinates so the
   // pattern does not swim when a chunk is rebuilt, and the per-chunk cap is a floor under the worst case — a chunk that
   // is nothing but canopy has about 4000 exposed faces, and 900 sprigs is already more than the eye can resolve.
-  if(c.hasLeaf && _SPRIGS_ON){ let sprigs=0;
+  if(c.hasLeaf && _SPRIGS_ON && S.ph===1){ let sprigs=S.sprigs;
     const SPRIG={ pine:TILEIDX['leaf_sprig'], birch:TILEIDX['birch_sprig'], oak:TILEIDX['oak_sprig'] };
     const NB=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
     // NO HEIGHT-BIASED CAP (Ben 08-05: "foliage ... is still missing past a certain height, and doesnt cover
@@ -6612,7 +6649,8 @@ function foliageMesh(c){
     // far above what a real chunk asks for: a chunk that is nothing but canopy has about 4000 exposed faces and so
     // wants around 16000 quads, and the measured cost of the whole cutout-plus-sprig pass in deep woods is inside
     // the noise of the frame. If this ever binds, something is wrong with the canopy, not with the budget.
-    for(let ly=1;ly<WH-1 && sprigs<60000;ly++) for(let lz=0;lz<CK;lz++) for(let lx=0;lx<CK;lx++){
+    for(let ly=S.ly;ly<WH-1 && sprigs<60000;ly++){ if(!_first && performance.now()>_meshDeadline){ S.ly=ly; S.sprigs=sprigs; return undefined; } _first=false;
+      for(let lz=0;lz<CK;lz++) for(let lx=0;lx<CK;lx++){
       // CUT LEAVES ONLY (Ben 08-05: "leaves core DO NOT NEED foliage on them"). The core is the opaque block behind
       // the shell — anywhere it is visible at all is a place the canopy is thin, and dressing it just pays for
       // geometry on a surface that is meant to read as mass.
@@ -6706,8 +6744,9 @@ function foliageMesh(c){
           sprigs+=2;
         }
       }
-    }
+    }}
   }
+  if(S.ph===1) S.ph=2;
   // ---- UNDERWATER KELP (#67). IT IS NOT A BLOCK, and that is the whole design. ----------------------------------
   // A kelp BLOCK would have to occupy a cell, and this game has no waterlogging anywhere in it — so the cell it took
   // would stop being water, and every strand would stand in its own pocket of air, which is exactly what you would be
@@ -6747,6 +6786,7 @@ function foliageMesh(c){
     quad(lx+0.5+jx, sy+1, lz+0.5+jz, 0.85, 0.85, tile, sky, -KELP_SWAY*hh, hh);
     quad(lx+0.5+jx, sy+1, lz+0.5+jz, 0.85,-0.85, tile, sky, -KELP_SWAY*hh, hh);
   }
+  c._fmS=null;
   if(!P.length) return null;
   const geo=new THREE.BufferGeometry();
   geo.setAttribute('position',new THREE.Float32BufferAttribute(P,3));
@@ -6810,7 +6850,37 @@ const fpSeeAll=(o)=>{ o.layers.enable(FP_HIDE); return o; };
 // nothing at all rather than looking short. Everything that reads camera.far -- fog, SSAO, VAO, DoF -- takes it
 // per frame and follows. The cost is depth precision, and a 15% move with a near plane of 0.08 is not where
 // this game's z-fighting comes from. 1.8 is the smallest that clears the band's new rim with margin.
-const camera = new THREE.PerspectiveCamera(74, innerWidth/innerHeight, 0.08, CFG.RD_MAX*CK*1.8);   // sized to the RD ceiling so climbing the slider (or the horizon at FAR*1.1) never clips against the far plane
+const camera = new THREE.PerspectiveCamera(74, innerWidth/innerHeight, 0.08, CFG.RD_MAX*CK*1.8);
+// A SHADER THREE HAS NOT LINKED YET IS LINKED OFF THE FRAME, NOT ON IT. Measured 30 Nov on the sprint scene: 10-14 first
+// draws of prop materials (phong/lambert, map, instanced) per run, each blocking 360-550 ms inside getProgramInfoLog --
+// 2.3 s of stalls in 15 s and every p99 above 80 ms. The loading-screen warm cannot reach them because a prop's material
+// exists only once that prop is built, minutes into play. So every object entering the live scene is checked for a
+// material three has never linked; if it carries one it is hidden, linked in the background (compileAsync rides
+// KHR_parallel_shader_compile) and shown when the link is done. A tree arriving a few frames late at the edge of render
+// distance is invisible; a half-second freeze is not. Lights are part of a program's key, so this stays OFF until the boot
+// warm has run against the settled light count (_warmGateOn), or it would link once here and again, blocking, at the draw.
+// ?nowarmgate=1 restores the blocking first draw so the two can be A/B'd in one session.
+let _warmGateOn=false, _warmGateN=0, _warmGateErr=null; const _progLog=[], _warmKeep=[];
+if(Q.get('perf')){ THREE.Object3D.prototype.onBeforeRender=function(r,sc,cam,geo,mat){ const im=mat&&mat.map&&mat.map.image; window.__curObj=(this.name||this.type)+'|'+(mat&&(mat.name||mat.type))+'|v='+(geo&&geo.attributes&&geo.attributes.position?geo.attributes.position.count:0)+'|inst='+(this.isInstancedMesh?this.count:0)+'|map='+(im?(im.width+'x'+im.height):'-'); }; }
+const _bcsMax={}, _occLog=[], _l3dLog=[]; const _lightLog=[]; let _lightPrev=new Map();
+function _lightSample(){ const cur=new Map(); scene.traverseVisible(o=>{ if(o.isLight) cur.set(o.uuid,(o.type||'')+':'+(o.name||'')+':'+(o.intensity!=null?o.intensity.toFixed(2):'')); }); if(cur.size===_lightPrev.size){ let same=true; for(const k of cur.keys()) if(!_lightPrev.has(k)){ same=false; break; } if(same){ _lightPrev=cur; return; } } const added=[], removed=[]; for(const [k,v] of cur) if(!_lightPrev.has(k)) added.push(v); for(const [k,v] of _lightPrev) if(!cur.has(k)) removed.push(v); let pt=0; for(const v of cur.values()) if(v.startsWith('PointLight')) pt++; _lightLog.push({t:+performance.now().toFixed(0), n:cur.size, pt, added:added.slice(0,6), removed:removed.slice(0,6)}); _lightPrev=cur; }
+{ const _obc=THREE.Material.prototype.onBeforeCompile; THREE.Material.prototype.onBeforeCompile=function(p,r){ if(_progLog.length<600){ const k={}; for(const f of ["shaderID","instancing","instancingColor","map","fog","useFog","fogExp2","numDirLights","numPointLights","numSpotLights","numHemiLights","numDirLightShadows","numPointLightShadows","numSpotLightShadows","shadowMapEnabled","shadowMapType","doubleSided","flipSided","vertexColors","flatShading","alphaTest","toneMapping","dithering","outputColorSpace","useLegacyLights","skinning","morphTargets","customProgramCacheKey","vertexUvs","vertexAlphas","alphaHash","transmission","envMap","lightMap","aoMap","emissiveMap","bumpMap","normalMap","displacementMap","specularMap","alphaMap","premultipliedAlpha","logarithmicDepthBuffer","depthPacking","sizeAttenuation"]) k[f]=p[f]; _progLog.push({t:+performance.now().toFixed(0),uuid:(this&&this.uuid||'none').slice(0,8),name:this&&this.name||'',type:this&&this.type,k,st:(new Error().stack||'').split('\n').slice(2,7).map(x=>x.trim().replace(/https?:\/\/[^/]+\//,'').replace(/^at /,'')).join('<')}); } return _obc.call(this,p,r); }; } const _warmSeen=new WeakSet(), _warmGateOff=!!Q.get('nowarmgate');
+{ const _add=THREE.Object3D.prototype.add;
+  THREE.Object3D.prototype.add=function(...objs){
+    const r=_add.apply(this,objs);
+    if(!_warmGateOn || _warmGateOff || objs.length!==1 || !renderer) return r;
+    const o=objs[0]; if(!o || !o.isObject3D) return r;
+    let root=o; while(root.parent) root=root.parent; if(root!==scene) return r;
+    let need=false;
+    o.traverse(ch=>{ const m=ch.material; if(!m) return; for(const mm of (Array.isArray(m)?m:[m])){ if(!_warmSeen.has(mm)){ _warmSeen.add(mm); need=true; } } });
+    if(!need) return r;
+    _warmGateN++; try{ renderer.compile(o,camera,scene); }catch(e){ _warmGateErr='add '+(e&&e.message||e); }
+    return r; }; }
+// THE SUN'S SHADOW PASS IS PART OF EVERY LIT PROGRAM'S KEY, so the dusk/dawn flip at updateDayNight re-keys every material in the
+// world at once. Starting all of those links in the same frame the flip happens means the world pops back over the next few
+// frames (unready programs are skipped, see vendor/three.module.js setProgram) instead of one frame paying every link in series.
+function _warmRelink(){ if(!_warmGateOn||_warmGateOff) return; try{ renderer.compile(scene,camera); }catch(e){ _warmGateErr='relink '+(e&&e.message||e); } }
+   // sized to the RD ceiling so climbing the slider (or the horizon at FAR*1.1) never clips against the far plane
 // sniper-scope overlay — a circular clear aperture, black surround, crosshair + center dot; shown while aiming the hunting rifle
 let scopeEl=document.createElement('div'); scopeEl.style.cssText='position:fixed;inset:0;z-index:45;pointer-events:none;display:none;';
 { const mask=document.createElement('div'); mask.style.cssText='position:absolute;left:50%;top:50%;width:72vh;height:72vh;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 100vmax #000, inset 0 0 70px 20px rgba(0,0,0,0.8);'; scopeEl.appendChild(mask);
@@ -9426,10 +9496,10 @@ function _ensureOcean3(){
   // this plane reached thousands of units past the dome and took the sky with it, day and night. Twice FAR still
   // clears the fog, which is all it has to outrun, and stays well inside the dome.
   const span=FAR*2;
-  _ocean3=new Water(new THREE.PlaneGeometry(span, span), {
+  _ocean3=new Water(new THREE.PlaneGeometry(span, span), { side:THREE.DoubleSide,
     // 1024, not the example's 512: the reflection is stretched across the whole sea, so at 512 it reads as pixel mush
     // rather than as a reflection. This is the single biggest lever on how it looks and it is also the cost.
-    textureWidth:1024, textureHeight:1024, waterNormals:nrm,
+    textureWidth:512, textureHeight:512, waterNormals:nrm,   // 512 (was 1024): the mirror pass is fill-bound, 20-28 ms of GPU per reflection frame on a coast at 1024^2, the periodic spike of the straight sprint (30 Nov); the water's own distortion hides the difference
     sunDirection:new THREE.Vector3(), sunColor:0xffffff, waterColor:0x001e0f,
     // Slightly bluer than the example's 0x001e0f, which is a green-black (Ben 08-12: "very slightly more blue").
     distortionScale:3.7, fog:!!scene.fog, alpha:0.86, waterColor:0x06283c
@@ -9622,8 +9692,14 @@ function _ensureOcean3(){
   // configuration Ben confirmed twice: reflections on, dome held out of the pass, sky present, "water looks really
   // good". Sky reflections are the accepted cost until the dome can be drawn from state that is not the live camera's.
   _ocean3.userData.refl=true;
+  // THE REFLECTION IS A SECOND RENDER OF THE WHOLE WORLD, every frame, into a 1024^2 target: 13% of all CPU on the sprint
+  // profile (Water.scope.onBeforeRender 4.9 s of 38 s) and as much again on the GPU. At 90+ fps the mirror from the
+  // previous frame is a few tens of ms old, which no eye can see on a slow-moving sea, so it is refreshed every fourth frame and the
+  // target keeps the last image between them. ?reflfull=1 restores every-frame reflection for an A/B.
+  let _o3Frame=0; const _o3Full=!!Q.get('reflfull');
   _ocean3.onBeforeRender=function(renderer, scene_, camera_){
     if(!_ocean3.userData.refl) return;
+    if(!_o3Full && ((_o3Frame++)&3)) return;   // every fourth frame (was every other): the A/B with the sea off halved the sprint's hitch frames
     // THE DOME STAYS VISIBLE. It was hidden here to stop the sky vanishing, and the sky was the giantess all along —
     // so the only thing the hiding still bought was a sea with no sky in it, day or night (Ben 08-12). Shadow
     // auto-update stays off: it re-rendered every shadow a second time for a reflection that cannot show them.
@@ -9646,8 +9722,15 @@ function _ensureOcean3(){
     const sv=skyDome.visible, sa=renderer.shadowMap.autoUpdate, bg=scene_.background;
     try{ _o3Sky.setRGB(0,0,0); scene_.background=_o3Sky; }catch(e){}
     skyDome.visible=false; renderer.shadowMap.autoUpdate=false;
+    // THE MIRROR REACHES ONLY TO THE FOG. Water.js copies the main camera's projection, so the mirror pass re-drew every chunk
+    // the eye could see, mirrored: 20-28 ms of GPU on each reflection frame in a coastal forest, the periodic spike that
+    // survived every shadow A/B (30 Nov). Past the distance where the exponential fog is 99% opaque a reflected chunk is fog
+    // colour anyway, so the main camera's far plane is pulled in to that distance for the one call and put back after.
+    const _farSave=camera_.far, _d99=(scene_.fog&&scene_.fog.density>0)?2.146/scene_.fog.density:1e9, _mf=Math.min(_farSave, Math.max(64, Math.min(176, _d99*1.15)));
+    camera_.far=_mf; camera_.updateProjectionMatrix();
     try{ _obr(renderer, scene_, camera_); }
     finally{
+      camera_.far=_farSave; camera_.updateProjectionMatrix();
       skyDome.visible=sv; renderer.shadowMap.autoUpdate=sa; scene_.background=bg;
       // AND PUT THE REAL CAMERA BACK. Ben's own deduction, and the timeline proves it: the sky was correct for exactly
       // as long as the dome was hidden here, and broke again the frame it was allowed to draw. The dome is raymarched
@@ -9671,20 +9754,26 @@ function _o3Mask(){
   const m=_ocean3.userData.mask, u=_ocean3.userData.maskU, span=m.W*m.STEP;
   const cx=Math.round(camera.position.x/m.STEP)*m.STEP, cz=Math.round(camera.position.z/m.STEP)*m.STEP;
   const ox=cx-span/2, oz=cz-span/2;
-  if(Math.abs(ox-m.ox) < span/4 && Math.abs(oz-m.oz) < span/4) return;
+  // THE MASK IS W*W CALLS OF surfaceH, 500-900 ms IN ONE FRAME, and a sprint re-crosses the span/4 line every few seconds.
+  // So it fills rows into a back buffer at about a millisecond a frame and swaps when the last row lands; the sea keeps the
+  // previous mask until then. A fill in progress starts over if the camera moves another span/4 before it finishes.
+  if(!m.fill){ if(Math.abs(ox-m.ox) < span/4 && Math.abs(oz-m.oz) < span/4) return; }
+  else if(Math.abs(ox-m.fill.ox) >= span/4 || Math.abs(oz-m.fill.oz) >= span/4) m.fill=null;
   if(typeof surfaceH!=='function') return;
-  const sea=CFG.SEA;
+  if(!m.fill) m.fill={ ox, oz, row:0, data:new Uint8Array(m.W*m.W) };
+  const sea=CFG.SEA, F=m.fill, t0=performance.now();
   // THE TEXEL IS THE GROUND HEIGHT, and the fragment does the comparing (see uSeaY in the material). Every version of
   // this that stored a flag had to pick a threshold in JS — "> sea", ">= sea", ">= sea+1" — and then had a bilinear
   // filter smear that step half a texel further out on top of whichever it picked. Ben watched the sea climb the sand
   // through all three. A height interpolates honestly: halfway between a texel of beach and a texel of seabed is a
   // ground halfway between them, so the discard edge lands where the terrain actually crosses sea level.
   // 8 units per block over a window from 16 under the sea upward: (h - (sea-16)) * 8, clamped into a byte.
-  for(let j=0;j<m.W;j++){ const wz=oz+j*m.STEP;
-    for(let i=0;i<m.W;i++){ const h=surfaceH(ox+i*m.STEP, wz);
-      m.data[j*m.W+i] = h<=sea-16 ? 0 : h>=sea+15.875 ? 255 : Math.round((h-(sea-16))*8); } }
-  m.ox=ox; m.oz=oz; m.tex.needsUpdate=true;
-  u.uLandOrigin.value.set(ox,oz); u.uLandSpan.value=span;
+  for(; F.row<m.W; F.row++){ const j=F.row, wz=F.oz+j*m.STEP;
+    for(let i=0;i<m.W;i++){ const h=surfaceH(F.ox+i*m.STEP, wz);
+      F.data[j*m.W+i] = h<=sea-16 ? 0 : h>=sea+15.875 ? 255 : Math.round((h-(sea-16))*8); }
+    if(performance.now()-t0>1.0 && F.row<m.W-1){ F.row++; return; } }
+  m.data.set(F.data); m.ox=F.ox; m.oz=F.oz; m.fill=null; m.tex.needsUpdate=true;
+  u.uLandOrigin.value.set(m.ox,m.oz); u.uLandSpan.value=span;
 }
 function updateOcean3(dt){
   if(!_ocean3Want){ if(_ocean3) _ocean3.visible=false;
@@ -9730,9 +9819,7 @@ function updateOcean3(dt){
   const _sub = camera.position.y < _ocean3.position.y;
   if(_sub !== _ocean3.userData.sub){
     _ocean3.userData.sub=_sub;
-    _ocean3.material.side = _sub ? THREE.DoubleSide : THREE.FrontSide;
-    _ocean3.material.uniforms.alpha.value = _sub ? 1.0 : 0.86;
-    _ocean3.material.needsUpdate=true;
+    _ocean3.material.uniforms.alpha.value = _sub ? 1.0 : 0.86;   // side stays DoubleSide from creation: flipping it here re-keyed the shader and cost a 450 ms D3DCompile on every dip under the surface
   }
   const u=_ocean3.material.uniforms;
   u.time.value += Math.min(dt||0.016, 0.05);
@@ -10673,7 +10760,7 @@ const OW_SHADOW_LIGHTS=2;   // ceiling; the tier below picks how many are actual
 let OW_SHADOW_EVERY=8;      // point-shadow cadence: HALF the sun's rate. A creature at 4 m/s moves ~23 cm in 8 frames at 140 fps — invisible — and the six cube faces then land on one frame in eight instead of one in four
 let _owShTick=0;            // its OWN counter. shadowTick is kept modulo SHADOW_EVERY (4) by the sun's cadence, so testing shadowTick % 8 would have been true exactly whenever it was 0 — every fourth frame, i.e. no change at all
 function applyOverworldShadowLights(){
-  const want = (CFG.quality==='Low') ? 0 : (CFG.quality==='Ultra' ? 2 : 1);
+  const want = (CFG.quality==='Low' || Q.get('owshadow')==='0') ? 0 : (CFG.quality==='Ultra' ? 2 : 1);   // ?owshadow=0: no point-light shadow cubes (A/B)
   // 256, not 512. Measured at night in torchlight on the 5700 XT: the caster costs +0.12 ms on the MEDIAN frame, which is
   // nothing, but at 512 it took p95 from 8.4 ms to 14.3 ms — the six cube faces landing on one frame in four. The FPS pass
   // that shipped hours earlier was fought largely over hitches, so the tail is the number that matters here, not the mean.
@@ -13762,7 +13849,7 @@ function disposeChunkMeshes(c){
 // before any other chunk may start stage A (streamChunks resumes it first). The OLD group stays
 // visible until the swap in stage B — no one-frame hole in the world.
 let _stagedC=null, _stagedG=null;
-function _abandonStaged(){ if(_stagedG){ _stagedG.traverse(o=>{ if(o.isMesh){ o.geometry.dispose(); if(o.material&&o.material.userData&&o.material.userData.chunkClone) o.material.dispose(); } }); }
+function _abandonStaged(){ _gmState=null; if(_stagedC){ _stagedC._stA=0; _stagedC._stB=0; _stagedC._fmS=null; } if(_stagedG){ _stagedG.traverse(o=>{ if(o.isMesh){ o.geometry.dispose(); if(o.material&&o.material.userData&&o.material.userData.chunkClone) o.material.dispose(); } }); }
   const c=_stagedC; if(c&&c._oldL!==undefined&&c._oldL!==null){ if(c.light3D&&c.light3D!==c._oldL) c.light3D.dispose(); c.light3D=c._oldL; c._oldL=null; }   // restore the old (still-bound) light volume; free the orphaned stage-A bake
   _stagedC=null; _stagedG=null; }
 // A SHALLOW SWEEP, EVERY TIME A CHUNK IS ABOUT TO BE MESHED. The generator's own sweep runs once, at generation, and
@@ -13833,7 +13920,7 @@ function _rollingGrassSweep(){
   if(_surfaceGrassSweep(c)) markRemesh(c.cx,c.cz);
 }
 function buildChunkStaged(c){
-  if(c && c.generated && c.blocks) _surfaceGrassSweep(c);
+  if(_stagedC!==c && c && c.generated && c.blocks) _surfaceGrassSweep(c);   // once per build, not per resumed slice: it writes blocks the snapshot has already copied
   if(_stagedC!==c){                                    // ---- STAGE A: light bake + snapshot + opaque pass (the heavy half)
     if(_stagedC) _abandonStaged();                     // shouldn't happen (resume-first discipline), but never leak a partial build
     // CHOKEPOINT 4 of 4 for the decoration invariant, ONCE per chunk, immediately before its first mesh is built. The other
@@ -13848,38 +13935,50 @@ function buildChunkStaged(c){
     if(_hasDeco(c) && !c._decoMeshSeat){ c._decoMeshSeat=1; decoSeatChunk(c); }
     _stagedC=c;
     c._oldL=c.light3D; c.light3D=null;                 // stash the old light volume: the OLD group's materials still sample it until the swap — bake must not dispose or mutate it
-    buildLightTexture(c);
-    bakeSkyFlood(c);                                   // must precede snapshotChunk: that is where the flood is claimed for this chunk, and both mesh stages read it
-    snapshotChunk(c);                                  // one linear copy; all passes read the flat snapshot, not the world Map
+    { const t0=performance.now(); buildLightTexture(c); const t1=performance.now(); bakeSkyFlood(c); const t2=performance.now(); _bcsMax.light=Math.max(_bcsMax.light||0,t1-t0); _bcsMax.flood=Math.max(_bcsMax.flood||0,t2-t1); }                                   // must precede snapshotChunk: that is where the flood is claimed for this chunk, and both mesh stages read it
+    { const t0=performance.now(); snapshotChunk(c); _bcsMax.snap=Math.max(_bcsMax.snap||0,performance.now()-t0); }   // one linear copy; all passes read the flat snapshot, not the world Map
     _stagedG=new THREE.Group(); _stagedG.position.set(c.cx*CK,0,c.cz*CK);
+    c._stA=0; c._stB=0;
+  }
+  if(!c._stA){
     const L=c.light3D, _om=L? _chunkMat(opaqueMat,L) : opaqueMat;
-    const og=greedyMesh(c,'opaque'); if(og){ og.computeBoundingSphere(); const m=new THREE.Mesh(og,_om); m.castShadow=true; m.receiveShadow=true; m.userData.baseMat=opaqueMat; _stagedG.add(m); }
-    return false;                                      // resume with stage B (same frame if the slice allows, else next)
+    const og=greedyMesh(c,'opaque'); if(og===undefined) return false; if(og){ og.computeBoundingSphere(); const m=new THREE.Mesh(og,_om); m.matrixAutoUpdate=false; m.userData.pass='opaque'; m.castShadow=true; m.receiveShadow=true; m.userData.baseMat=opaqueMat; _stagedG.add(m); }
+    c._stA=1; return false;                                      // resume with stage B (same frame if the slice allows, else next)
   }
   // ---- STAGE B: cutout + leaf + foliage + water + models + visgraph, then swap
   const g=_stagedG, L=c.light3D;
   const _cm = L? _chunkMat(cutoutMat,L) : cutoutMat;
   const _lm = L? _chunkMat(leafMat,L)   : leafMat;
   const _fm = L? _chunkMat(foliageMat,L): foliageMat;
-  const cg=greedyMesh(c,'cutout'); if(cg){ cg.computeBoundingSphere(); const m=new THREE.Mesh(cg,_cm); m.castShadow=false; m.receiveShadow=true; m.userData.baseMat=cutoutMat; g.add(m); }   // glass — see-through, no solid shadow
-  const lg=greedyMesh(c,'leaf'); if(lg){ lg.computeBoundingSphere(); const m=new THREE.Mesh(lg,_lm); m.castShadow=true; m.receiveShadow=true; m.customDepthMaterial=leafDepthMat; m.userData.baseMat=leafMat; g.userData.leaf=m; g.add(m); }   // leaves cast ALPHA-TESTED shadows → dappled light shafts ("god rays") through the canopy gaps
+  if(c._stB===0){ const cg=greedyMesh(c,'cutout'); if(cg===undefined) return false; if(cg){ cg.computeBoundingSphere(); const m=new THREE.Mesh(cg,_cm); m.castShadow=false; m.receiveShadow=true; m.userData.baseMat=cutoutMat; g.add(m); } c._stB=1; if(performance.now()>_meshDeadline) return false; }   // glass — see-through, no solid shadow
+  if(c._stB===1){ const lg=greedyMesh(c,'leaf'); if(lg===undefined) return false; if(lg){ lg.computeBoundingSphere(); const m=new THREE.Mesh(lg,_lm); m.castShadow=true; m.receiveShadow=true; m.customDepthMaterial=leafDepthMat; m.userData.baseMat=leafMat; g.userData.leaf=m; g.add(m); } c._stB=2; if(performance.now()>_meshDeadline) return false; }   // leaves cast ALPHA-TESTED shadows → dappled light shafts ("god rays") through the canopy gaps
   // STAINED GLASS, its own blended pass. renderOrder 2 puts it after the opaque and cutout geometry and before the water at 3,
   // which is what a transparent pane needs: everything it is meant to tint has already been drawn. It casts no shadow -- a
   // coloured window should let light through, and an alpha-tested shadow from a blended pane would be a hard black rectangle.
-  { const pg=greedyMesh(c,'pane'); if(pg){ pg.computeBoundingSphere(); const _pm = L? _chunkMat(paneMat,L) : paneMat;
-      const m=new THREE.Mesh(pg,_pm); m.castShadow=false; m.receiveShadow=true; m.renderOrder=2; m.userData.baseMat=paneMat; g.add(m); } }
+  if(c._stB===2){ const pg=greedyMesh(c,'pane'); if(pg===undefined) return false; if(pg){ pg.computeBoundingSphere(); const _pm = L? _chunkMat(paneMat,L) : paneMat;
+      const m=new THREE.Mesh(pg,_pm); m.castShadow=false; m.receiveShadow=true; m.renderOrder=2; m.userData.baseMat=paneMat; g.add(m); } c._stB=3; }
   // hasWater too, for kelp (#67): an all-sea chunk holds no cross BLOCK and would never have built a foliage mesh at all.
-  if(c.hasCross || c.hasWater){ const fg=foliageMesh(c); if(fg){ fg.computeBoundingSphere(); const m=new THREE.Mesh(fg,_fm); m.castShadow=false; m.receiveShadow=true; m.userData.detail=1; m.userData.baseMat=foliageMat; g.userData.foliage=m; g.add(m); } }   // detail=1: suppressible in the fogged far rings
+  if(c._stB===3){ const _tF=performance.now();
+  if(c.hasCross || c.hasWater){ const fg=foliageMesh(c); if(fg===undefined) return false; if(fg){ fg.computeBoundingSphere(); const m=new THREE.Mesh(fg,_fm); m.castShadow=false; m.receiveShadow=true; m.userData.detail=1; m.userData.baseMat=foliageMat; g.userData.foliage=m; g.add(m); } }   // detail=1: suppressible in the fogged far rings
+  _bcsMax.foliage=Math.max(_bcsMax.foliage||0,performance.now()-_tF); c._stB=4; if(performance.now()>_meshDeadline) return false; }
+  if(c._stB===4){ const _tW=performance.now();
   if(c.hasWater){ const wg=waterMesh(c); if(wg){ wg.computeBoundingSphere(); const m=new THREE.Mesh(wg,waterMat); m.castShadow=false; m.receiveShadow=false; m.renderOrder=3; m.userData.detail=1; g.userData.water=m; g.add(m); } }
+  _bcsMax.water=Math.max(_bcsMax.water||0,performance.now()-_tW); c._stB=5; if(performance.now()>_meshDeadline) return false; }
+  if(c._stB===5){ const _tM=performance.now();
   if(c.hasModel) buildModelBlocks(c,g); else c.emitters=[];
+  _bcsMax.models=Math.max(_bcsMax.models||0,performance.now()-_tM); c._stB=6; if(performance.now()>_meshDeadline) return false; }
+  const _tR=performance.now();
   _lampRegister(c);   // remember this chunk's lights so they survive it unloading — see updateLampHalos
-  if(c.group){ c.group.traverse(o=>{ if(o.isMesh||o.isInstancedMesh){ o.geometry.dispose(); if(o.userData.modelMat) o.userData.modelMat.dispose(); if(o.material&&o.material.userData&&o.material.userData.chunkClone) o.material.dispose(); } }); chunkRoot.remove(c.group); }   // dispose the OLD group only now (it stayed visible through the stage gap); light3D deliberately NOT touched here
+  if(c.group){ chunkRoot.remove(c.group); _disposeQ.push(c.group); }   // off the scene now, freed by drainDisposals a frame or two later: the frees were 10 ms of the swap   // dispose the OLD group only now (it stayed visible through the stage gap); light3D deliberately NOT touched here
   if(c._oldL){ c._oldL.dispose(); c._oldL=null; }      // now nothing samples the old volume — safe to free
+  g.traverse(o=>{ if(o.isMesh){ o.matrixAutoUpdate=false; o.updateMatrix(); } }); g.matrixAutoUpdate=false; g.updateMatrix();   // static: composed once here, never per frame
+  for(const o of g.children){ if(o.isMesh && o.userData.pass!=='opaque'){ o.visible=false; _revealQ.push(o); } }   // opaque now, one more pass per frame: see drainReveal
   chunkRoot.add(g); c.group=g; c.meshed=true;
   c.dirty = !!c._reRemesh; c._reRemesh=false;                    // stale-snapshot guard (see markRemesh): stay dirty so the opaque pass reruns against the edited blocks
   if(c.dirty) remeshSet.add(key(c.cx,c.cz));
-  _stagedC=null; _stagedG=null;
-  computeVisGraph(c);                  // 6-face connectivity for occlusion culling (see cullChunks)
+  _stagedC=null; _stagedG=null; c._stA=0; c._stB=0;
+  _bcsMax.swap=Math.max(_bcsMax.swap||0,performance.now()-_tR); const _tV=performance.now();
+  computeVisGraph(c); _bcsMax.vis=Math.max(_bcsMax.vis||0,performance.now()-_tV);                  // 6-face connectivity for occlusion culling (see cullChunks)
   // NOTE: do NOT force sunLight.shadow.needsUpdate here. autoUpdate is off and the SHADOW_EVERY cadence
   // (loop, ~1-in-2/3 frames) already re-bakes the map — which picks up this new geometry within a couple
   // frames anyway. Forcing it per-meshed-chunk re-rendered the ENTIRE shadow pass EVERY frame while
@@ -13990,7 +14089,7 @@ function cullChunks(){
 // =====================================================================
 const RING=[];
 (function(){ const R=CFG.RD_MAX+1; for(let dz=-R;dz<=R;dz++)for(let dx=-R;dx<=R;dx++) RING.push([dx,dz]); RING.sort((a,b)=>(a[0]*a[0]+a[1]*a[1])-(b[0]*b[0]+b[1]*b[1])); })();   // sized to the MAX RD so raising the slider actually streams more chunks
-function neighbors8(c){ for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){ if(!dx&&!dz)continue; const n=getChunk(c.cx+dx,c.cz+dz); if(!n||!n.generated) return false; } return true; }
+function neighbors8(c){ for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){ if(!dx&&!dz)continue; const n=getChunk(c.cx+dx,c.cz+dz); if(!n||!n.generated||n.decorating) return false; } return true; }
 let _streamMeshed=false;   // did we build a chunk mesh this frame? (loop uses it to avoid stacking the shadow re-bake on the same frame)
 // ---------------------------------------------------------------------
 //  P6 · STREAMING SLICE ACCOUNTING. streamChunks declares a 2.5 ms generation slice and a 1.5-3.5 ms meshing
@@ -14107,24 +14206,29 @@ function streamChunks(genBudget, meshBudget){
   // slow machine drops fps, the low fps cuts the mesh slice to 1.5 ms, and a 1.5 ms slice of a 6x-slow CPU is a
   // fraction of one chunk — the throttle made the wait longer, which is the wrong way round.
   const _loading = (typeof _circleDone!=='undefined') && !_circleDone && (typeof _playAt!=='undefined') && _playAt>0;
-  _lastGenMS = _loading ? 14 : 2.5;
+  // THE SLICE IS THE FRAME'S HEADROOM (30 Nov): 11.1 ms for 90 fps, less what the previous frame spent outside streaming,
+  // split 40/60 between generation and meshing and clamped to [0.6, 5] ms. A fixed 2.5 + 3.5 ms on top of a 7 ms forest
+  // frame was the 12-16 ms bucket of the straight sprint; a fixed slice on a light frame wasted the room it had.
+  const _room = _loading ? 28 : Math.max(1.2, Math.min(10, 11.1 - Math.max(0, _lastCpuMs - _lastStreamMs)));
+  _lastGenMS = _loading ? 14 : Math.max(0.6, Math.min(5, _room*0.4));
   const genR=CFG.RENDER_DIST+1;   // gen only what meshing can ever need (mesh needs neighbors8 → RD+1). unloadFar deletes at RD+2, so gen<unload = real hysteresis. Without this clamp the loop endlessly regenerated rings RD+3..13 that unloadFar kept deleting — a permanent ~2.5ms+/frame streaming storm (THE dominant baseline frame cost), forever, even standing still.
-  for(let i=0;i<RING.length && genBudget>0;i++){ const o=RING[i]; if(o[0]>genR||o[0]<-genR||o[1]>genR||o[1]<-genR) continue; const kk=key(pcx+o[0],pcz+o[1]); let c=world.get(kk); if(!c){ c=makeChunk(pcx+o[0],pcz+o[1]); world.set(kk,c); } if(!c.generated){ if(!_suAdmit(0,_streamT0)) break; const _gu=performance.now(); generateChunk(c); _streamUnit(0,performance.now()-_gu); genBudget--; if(performance.now()-genT0>_lastGenMS)break; } }   // time-slice gen too (was uncapped): a slow terrain-gen can't stack into a hitch when you cross into new territory
+  for(let i=0;i<RING.length && genBudget>0;i++){ const o=RING[i]; if(o[0]>genR||o[0]<-genR||o[1]>genR||o[1]<-genR) continue; const kk=key(pcx+o[0],pcz+o[1]); let c=world.get(kk); if(!c){ c=makeChunk(pcx+o[0],pcz+o[1]); world.set(kk,c); } if(!c.generated || c.decorating){ if(!_suAdmit(0,_streamT0)) break; const _gu=performance.now(); generateChunk(c, genT0+_lastGenMS); _streamUnit(0,performance.now()-_gu); genBudget--; if(performance.now()-genT0>_lastGenMS)break; } }   // time-slice gen too (was uncapped): a slow terrain-gen can't stack into a hitch when you cross into new territory
   // meshing is time-sliced AND count-capped: a single heavy forest chunk can cost several ms, so a cluster
   // of them entering the ring at once used to stack into one big frame spike (the "walking into the woods"
   // stutter). Keep the slice well under a 60fps frame (16.6ms) so meshing + render + shadow never blow a frame.
-  const meshT0=performance.now(), meshMS=_loading?14:(fpsAvg<38?1.5:fpsAvg<52?2.5:3.5);   // smaller per-frame mesh budget → the CHUNK-STREAM HITCH (a 5ms mesh build spiking one frame as you walk) is cut; slightly more pop-in, far smoother motion. See _loading above for why the plate gets the whole frame instead.
-  _lastMeshMS=meshMS;
+  const meshT0=performance.now(), meshMS=_loading?14:Math.max(0.6, Math.min(5, _room*0.6));   // smaller per-frame mesh budget → the CHUNK-STREAM HITCH (a 5ms mesh build spiking one frame as you walk) is cut; slightly more pop-in, far smoother motion. See _loading above for why the plate gets the whole frame instead.
+  _lastMeshMS=meshMS; _meshDeadline=_NOMESHSLICE?Infinity:meshT0+meshMS;
   // RESUME-FIRST: an in-flight staged build must complete its stage B before any new stage A may run (shared snapshot scratch)
   if(_stagedC){ const cc=_stagedC;
     if(world.get(key(cc.cx,cc.cz))===cc && cc.generated){ if(_timedMesh(cc)){ if(!cc.dirty) remeshSet.delete(key(cc.cx,cc.cz)); _streamMeshed=true; meshBudget--; } if(performance.now()-meshT0>meshMS) return; }   // !dirty: stage B re-flags a chunk edited mid-build — never drop that request
     else _abandonStaged(); }   // its chunk unloaded mid-build → drop the partial
   for(let i=0;i<RING.length && meshBudget>0;i++){ const o=RING[i]; if(Math.abs(o[0])>CFG.RENDER_DIST||Math.abs(o[1])>CFG.RENDER_DIST) continue; const c=getChunk(pcx+o[0],pcz+o[1]);
-    if(c && c.dirty && neighbors8(c)){ if(!_suAdmit(1,_streamT0)) return; _streamMeshed=true;
+    if(_stagedC && c!==_stagedC) continue;   // single flight: a build in progress is finished before another starts, or its slices are thrown away
+    if(c && c.dirty && !c.decorating && neighbors8(c)){ if(!_suAdmit(1,_streamT0)) return; _streamMeshed=true;
       if(!_timedMesh(c)){ if(performance.now()-meshT0>meshMS) return; if(!_timedMesh(c)) return; }   // stage A ran; finish B in-slice or resume next frame
       if(!c.dirty) remeshSet.delete(key(c.cx,c.cz)); meshBudget--; if(performance.now()-meshT0>meshMS) return; } }
   // explicit edit-driven remeshes — same time slice (a big edit/explosion can't hitch the frame either)
-  if(remeshSet.size){ for(const kk of Array.from(remeshSet)){ if(performance.now()-meshT0>meshMS||!_suAdmit(1,_streamT0))break; const c=world.get(kk); if(c&&c.dirty&&neighbors8(c)){ _streamMeshed=true;
+  if(remeshSet.size){ for(const kk of Array.from(remeshSet)){ if(performance.now()-meshT0>meshMS||!_suAdmit(1,_streamT0))break; const c=world.get(kk); if(_stagedC && c!==_stagedC) continue; if(c&&c.dirty&&neighbors8(c)){ _streamMeshed=true;
       if(!_timedMesh(c)){ if(performance.now()-meshT0>meshMS) break; if(!_timedMesh(c)) break; }   // as above: bounded units, resume next frame if the slice is spent
       if(!c.dirty) remeshSet.delete(kk); } else remeshSet.delete(kk); } }
   // light-only refloods (torch place/break neighbors) — far cheaper than a remesh; same slice, drained after
@@ -14136,6 +14240,10 @@ function unloadFar(){
   const pcx=Math.floor(player.pos.x)>>4, pcz=Math.floor(player.pos.z)>>4;
   world.forEach((c,kk)=>{ if(Math.max(Math.abs(c.cx-pcx),Math.abs(c.cz-pcz))>CFG.RENDER_DIST+2) _unloadQ.push(kk); });   // collect only; disposal is amortized below
 }
+const _revealQ=[];   // meshes of freshly swapped chunks still hidden, shown one per frame so their uploads do not share a frame
+function drainReveal(){ const m=_revealQ.shift(); if(m && m.parent) m.visible=true; }
+const _disposeQ=[];   // chunk groups taken off the scene whose GPU buffers are still to be freed; see buildChunkStaged's swap
+function drainDisposals(){ let n=0; while(_disposeQ.length && n<2){ const g=_disposeQ.shift(); try{ g.traverse(o=>{ if(o.isMesh||o.isInstancedMesh){ o.geometry.dispose(); if(o.userData.modelMat) o.userData.modelMat.dispose(); if(o.material&&o.material.userData&&o.material.userData.chunkClone) o.material.dispose(); } }); }catch(e){} n++; } }
 function drainUnloads(){ let n=0;
   while(_unloadQ.length && n<3){ const kk=_unloadQ.pop(); const c=world.get(kk); if(!c) continue;
     const pcx=Math.floor(player.pos.x)>>4, pcz=Math.floor(player.pos.z)>>4;
@@ -15171,8 +15279,8 @@ function updateSky(dt){
   // The shadow toggle is a hard on/off, so it has to land where the key is too dim for anyone to see it happen. day<0.06 is
   // elevation about -0.4, well past the -0.1 flip notch above and deep into the moon's own dimness, so the pop it used to make
   // at dusk now happens in the dark. Hysteresis kept, or it flaps for the whole of twilight.
-  if(day<0.06 && sunLight.castShadow) sunLight.castShadow=false;
-  else if(day>0.12 && !sunLight.castShadow) sunLight.castShadow=true;
+  if(day<0.06 && sunLight.castShadow){ sunLight.castShadow=false; _warmRelink(); }
+  else if(day>0.12 && !sunLight.castShadow){ sunLight.castShadow=true; _warmRelink(); }
   const oc=weather.overcast||0;                                                    // OVERCAST: rain snuffs the sun, greys the air
   if(oc>0.01){ sunLight.intensity*=(1-0.62*oc); hemi.intensity*=(1-0.30*oc); ambient.intensity*=(1-0.18*oc); sunLight.color.lerp(_fogGrey.setRGB(0.5,0.54,0.6), oc*0.5); }
   // fog + bg follow horizon darkness
@@ -19315,9 +19423,15 @@ function _loadDone(){ _circleHide(); initialReady=true; }
 // 60Hz (a >70 restore threshold would never fire → quality wedged at minimum) and 144Hz (a 58 restore leaves
 // 70fps undefended). Track the fastest credible frame delta ever seen (= the vsync floor), derive the target:
 let _minDt=1/60, _fpsShed=53, _fpsRestore=58;   // safe 60Hz defaults until real deltas arrive
+// THE FLOOR DEFENDED IS 90 (Ben 30 Nov), and the restore band sits far above it. With the old 70 target the controller raised
+// resolution whenever fps passed 74, which on a fast display loaded the GPU to 12-14 ms a frame and then shed again: a
+// sawtooth that put 187 of a sprint's 223 frames over 12 ms with the CPU idle (hitchHist buckets, GPU 12-14 ms on each).
+// Restoring needs 30% headroom and moves in small steps, so the resolution settles just under what holds 90 instead of
+// riding the setpoint. A display that cannot reach 90 is defended just under its own refresh.
 function _retargetFps(dt){ if(dt>0.003 && dt<_minDt) _minDt=dt;
-  const refresh=1/_minDt, target=Math.min(70, refresh*0.94);
-  _fpsShed=target*0.94; _fpsRestore=Math.min(refresh-2, target*1.06); }
+  const refresh=1/_minDt, goal=Math.min(90, refresh*0.94);
+  _fpsShed=goal*0.98; _fpsRestore=Math.min(refresh-2, goal*1.3); }
+let _adaptRestoreTick=0, _lastRealT=0, _dtAvg=1/60, _capLast=0, _lastCpuMs=6, _lastStreamMs=2; const _CAPFPS=+(Q.get('capfps')||0); const _NOADAPT=!!Q.get('noadapt');   // ?noadapt=1 freezes the controller for an A/B
 let shadowTick=0; let SHADOW_EVERY = CFG.quality==='Ultra'?3:4;   // re-render the shadow map 1-in-N frames (sun/dapple barely moves); higher N → the canopy godray-shadow pass costs less. adaptive quality can raise N under load
 let _editShadowT=-1;   // >=0 → a block was just edited; the loop forces a shadow refresh (see loop) so lighting responds to breaking/placing even mid-stream
 // motion-blur reprojection state
@@ -20935,7 +21049,7 @@ function updateScopeRT(){ const _sa=(typeof attOf==='function'&&heldSlot())?(att
   const pRT=renderer.getRenderTarget(); renderer.setRenderTarget(scopeRT); renderer.clear(); renderer.render(scene,scopeCam); renderer.setRenderTarget(pRT);
   view.group.visible=gv; }
 let profT={};
-function loop(){ try{
+function loop(){ try{ const _loopT0=performance.now();
   const _fT0 = PERF.on ? performance.now() : 0;
   if(PERF.on) PERF.gpu.mark(0);
   let dt=Math.min(0.05,clock.getDelta());
@@ -20949,12 +21063,13 @@ function loop(){ try{
   // overlapping, purely because 140 ms of wave motion is larger than the effect.
   // A QA instrument, null in normal play (see __hc.freezeT).
   globalU.uTime.value = (_pinT!=null) ? _pinT : clock.elapsedTime;
+  if(PERF.on) _lightSample();
   T.begin(TID.sky);
-  updateSky(dt);
+  { const _s0=performance.now(); updateSky(dt); _skyMax[0]=Math.max(_skyMax[0],performance.now()-_s0); }
   // The occupancy volume only rebuilds when the player leaves its 8-block cell, so this is a handful of integer ops
   // on the frames that do not rebuild. See buildOccVolume for why it is 64 blocks and not the render distance.
-  if(_occWant) buildOccVolume(false);
-  updateWeather(dt);                                                     // rain/overcast/lightning + fog banks (after sky so it can dim the fresh light values)
+  { const _s0=performance.now(); if(_occWant) buildOccVolume(false); _skyMax[1]=Math.max(_skyMax[1],performance.now()-_s0); }
+  { const _s0=performance.now(); updateWeather(dt); _skyMax[2]=Math.max(_skyMax[2],performance.now()-_s0); }                                                     // rain/overcast/lightning + fog banks (after sky so it can dim the fresh light values)
   updateSubmerge();                                                        // murky underwater view (overrides fog while the eye is submerged)
   T.end(TID.sky);
   T.begin(TID.sim);
@@ -21021,8 +21136,10 @@ function loop(){ try{
   assignGlowPool();   // AFTER the producers (updateDrops ran earlier, updateCookingFx just above): 3 nearest glow sources win the fixed slots
   if((unloadTick=(unloadTick+1)%180)===0) unloadFar();
   drainUnloads();   // amortized: at most 3 chunk disposals per frame (unloadFar only queues)
+  drainDisposals();   // and at most 2 replaced chunk groups' buffers
+  drainReveal();      // and one more pass of a freshly swapped chunk becomes visible
   T.end(TID.stream);
-  const t1=performance.now();
+  const t1=performance.now(); _lastStreamMs=t1-t0;
   T.begin(TID.sky);
   if(USE_SKYCUBE){ let da=Math.abs(worldTime-_skyBakeAng); if(da>CFG.DAY_LEN*0.5)da=CFG.DAY_LEN-da; if(!_skyBaked || da>CFG.DAY_LEN*0.0005){ _skyBakeAng=worldTime; _skyBaked=true; bakeSky(); } }   // rebake ~3x/sec → the sky gradient shifts smoothly through dawn/dusk instead of stepping
   else skyDome.position.copy(camera.position);
@@ -21252,16 +21369,22 @@ function loop(){ try{
   // effect - the identical build measured 8.9 s and 13.4 s twenty minutes apart. A flag is the only way to alternate.
   const _drawWorld = (started && (_circleDone || _DRAWLOAD)) || CINE;
   if(_drawWorld){
+  renderer.skipUnready=_warmGateOn&&!_warmGateOff;   // only the live world draw may skip a still-linking program; bakes and probes must wait
   _uniGuard();
   if(_rtPath){ if(PERF.on) PERF.gpu.mark(2); renderer.setRenderTarget(_sceneRT); renderer.render(scene, camera); renderer.setRenderTarget(null); }   // scene → our depth-carrying target (feeds motionPass); classic path renders inside composer
   if(PERF.on) PERF.gpu.mark(3);
   composer.render();
   drawSunOverlay();   // AFTER the post chain, so the limb is a limb — see buildSunOverlay
-  if(MON.on) monRender(); }  // a monitor replaces the frame you would have had — drawn last, over everything
+  if(MON.on) monRender(); renderer.skipUnready=false; }  // a monitor replaces the frame you would have had — drawn last, over everything
   T.end(TID.draw);
   // BENCH-ONLY: when the harness sets __benchInfo, accumulate renderer.info across ALL passes in the frame (autoReset off) and snapshot+reset here — otherwise info only ever shows the composer's final quad pass
   if(window.__benchInfo){ const _I=renderer.info; _I.autoReset=false; window.__benchInfoSnap={calls:_I.render.calls,tris:_I.render.triangles,geoms:_I.memory.geometries,tex:_I.memory.textures,progs:(_I.programs||[]).length}; _I.reset(); } else if(renderer.info.autoReset===false) renderer.info.autoReset=true;
   // Two more render-target passes that live after the draw scope closes: the inventory mannequin and the ICBM board.
+  // BENCH PACER (?capfps=N). Headless Chrome presents to a swap chain nothing drains at a display's rate: a loop running at
+  // 200+ fps fills it and the GPU process blocks in Present for 100-150 ms, which read as the game stalling (traced 30 Nov).
+  // Holding the loop to a real refresh cadence keeps the measurement about the frame's work. Never set in play.
+  if(_CAPFPS>0){ const _tgt=_capLast+1000/_CAPFPS; let _nowc=performance.now(); while(_nowc<_tgt) _nowc=performance.now(); _capLast=Math.max(_nowc,_tgt); }
+  _lastCpuMs=performance.now()-_loopT0;   // the frame's work so far, read by next frame's streaming slice (the pacer below is not work)
   T.begin(TID.postdraw);
   if(openUI==='inv' && typeof renderPView==='function') renderPView(dt);   // spin the armor mannequin while the inventory is open
   if(typeof icbmBoardTick==='function') icbmBoardTick(dt);   // the launch board's screen, painted in the world when a player is near one
@@ -21315,17 +21438,49 @@ function loop(){ try{
         if(!_NO_MATWARM && !_matWarmDone){ _matWarmDone=true; const _t0m=performance.now();
           try{
             const tmp=[], q=new THREE.PlaneGeometry(0.05,0.05);
-            for(const m of [opaqueMat,cutoutMat,leafMat,foliageMat]){
+            const _chunkWarm=[]; try{ for(const b of [opaqueMat,cutoutMat,leafMat,foliageMat,paneMat]) _chunkWarm.push(_chunkMat(b,_emptyLight3D)); }catch(e){}   // the per-chunk clones (own light volume) key differently from their templates
+            for(const m of [opaqueMat,cutoutMat,leafMat,foliageMat,paneMat,flameMat,..._chunkWarm]){
               const mesh=new THREE.Mesh(q,m);
               mesh.position.copy(camera.position); mesh.position.y-=0.4; mesh.position.z-=0.6;
               mesh.castShadow=true; mesh.receiveShadow=true; mesh.frustumCulled=false;
               scene.add(mesh); tmp.push(mesh); }
+            // THE SHAPES OF EVERY PROGRAM A SPRINT WAS SEEN TO BUILD (30 Nov, progLog): lambert/phong/basic by instancing, map
+            // and side, and the chunk-lit model material. Each build is two ANGLE compiles of a 25-light shader at 100-700 ms
+            // apiece in the GPU process, and every GL call of the frame waits behind them; 55 of them landed inside one
+            // 20 s sprint. The dummies are kept (a disposed material drops its program from the cache).
+            if(!_warmKeep.length){
+              const tex=new THREE.DataTexture(new Uint8Array([255,255,255,255]),1,1); tex.needsUpdate=true; _warmKeep.push(tex);
+              const sides={ f:THREE.FrontSide, b:THREE.BackSide, d:THREE.DoubleSide };
+              const shapes=[ ['L','imd'],['L','im'],['L','i'],['L','m'],['L',''],['L','d'],['L','imb'],
+                             ['P','im'],['P','imb'],['P','imd'],['P','m'],['P',''],['P','d'],
+                             ['B','im'],['B','mb'],['B','i'],['B',''],['B','m'],['B','d'],
+                             ['M','im'],['M','i'],['M','m'],
+                             ['L','icm'],['L','ic'],['P','icm'],['P','ic'],['B','icm'],['B','ic'] ];   // c = per-instance colour (instanceColor), a key bit of its own
+              for(const [cls,fl] of shapes){
+                const opt={ side: fl.includes('d')?sides.d : fl.includes('b')?sides.b : sides.f }; if(fl.includes('m')) opt.map=tex;
+                let m = cls==='P' ? new THREE.MeshPhongMaterial(opt) : cls==='B' ? new THREE.MeshBasicMaterial(opt) : new THREE.MeshLambertMaterial(opt);
+                if(cls==='M') m=_modelLit(m);
+                const mesh = fl.includes('i') ? new THREE.InstancedMesh(q,m,1) : new THREE.Mesh(q,m);
+                if(mesh.isInstancedMesh){ mesh.setMatrixAt(0,new THREE.Matrix4()); mesh.instanceMatrix.needsUpdate=true; if(fl.includes('c')) mesh.setColorAt(0,new THREE.Color(1,1,1)); }
+                mesh.position.copy(camera.position); mesh.position.y-=0.4; mesh.position.z-=0.6;
+                mesh.castShadow=true; mesh.receiveShadow=true; mesh.frustumCulled=false;
+                scene.add(mesh); tmp.push(mesh); _warmKeep.push(m); } }
             if(renderer.compile) renderer.compile(scene,camera);
             renderer.render(scene,camera);                                  // ANGLE defers real specialisation to the first DRAW, so a render is required, not just compile()
-            for(const mesh of tmp) scene.remove(mesh);
+            // AND THE DRAW HAS TO GO WHERE PLAY DRAWS. ANGLE on D3D11 compiles a pixel-shader executable per (program, output
+            // signature), lazily, on the first draw into each target: the trace of a sprint showed D3DCompile at up to 454 ms, seven
+            // times, for programs the warm above had already linked, because play renders into _sceneRT and then the composer and
+            // the warm rendered to the canvas. So the warm runs the real frame path once: scene target, post chain, and the sea
+            // reflection pass that rides on it. The composer's own sixteen programs get built here too instead of on frame one.
+            try{ if(typeof _rtPath!=='undefined' && _rtPath && typeof _sceneRT!=='undefined'){ renderer.setRenderTarget(_sceneRT); renderer.render(scene,camera); renderer.setRenderTarget(null); } if(typeof composer!=='undefined') composer.render(); }catch(e){ console.warn('[warm] frame-path warm', e); }
+            for(const mesh of tmp) scene.remove(mesh); for(const m of [opaqueMat,cutoutMat,leafMat,foliageMat,paneMat,flameMat,..._chunkWarm]){ _warmSeen.add(m); _warmKeep.push(m); }   // the dummies' geometry is q below; their materials stay in _warmKeep
             q.dispose();
           }catch(e){}
           _matWarmMs=performance.now()-_t0m; }
+        _warmGateOn=true;   // from here every new material links in the background (see the Object3D.add hook by the camera)
+        // AND WHAT IS ALREADY IN THE SCENE BUT NEVER DRAWN -- props built during loading, parked out of view -- links now,
+        // in the background, instead of on the frame the player first turns toward it. compile() walks hidden objects too.
+        try{ scene.traverse(ch=>{ const m=ch.material; if(!m) return; for(const mm of (Array.isArray(m)?m:[m])) _warmSeen.add(mm); }); renderer.compile(scene,camera); }catch(e){ _warmGateErr='sweep '+(e&&e.message||e); }
         // HER SHADERS AND HER LIGHTING, COMPILED HERE (Ben 08-12). She is built lazily on the first
         // /spawn giantess, which means twelve skinned programs and their shadow variants are compiled on the
         // frame she appears — the one frame in the game where a stall is most visible, because a 13-block
@@ -21385,16 +21540,22 @@ function loop(){ try{
   // `adapt` is where applyResolution() lives, and that resizes every render target — the one thing in this stretch that
   // can plausibly cost a frame rather than a microsecond, and it fires on a 75-frame tick that no other scope covers.
   T.begin(TID.adapt);
-  fpsAvg+=((dt>0?1/dt:60)-fpsAvg)*0.05;
-  if(_fpsPin!=null) fpsAvg=_fpsPin;   // QA only (__hc.fpsPin)
-  _retargetFps(dt);
+  // THE CONTROLLER READS THE CLOCK, NOT THE SIM STEP. The bench drives the world with a fixed dt, so fpsAvg read as 140
+  // whatever the frame cost and the controller restored resolution to 1.0 on a GPU that then took 14 ms a frame: 2 ms frames
+  // queued eight deep and a 125 ms stall every time the swap chain filled. Wall-clock deltas see what the player sees.
+  { const _now=performance.now(); const _rdt=_lastRealT? (_now-_lastRealT)/1000 : dt; _lastRealT=_now;
+    // AVERAGE THE FRAME TIME, THEN INVERT. An average of instantaneous fps is dominated by the fast frames: a GPU-bound
+    // run of seven 2 ms frames and one 125 ms stall averaged to 400 fps and never shed, while its true rate was 57.
+    _dtAvg+=(Math.min(0.25,Math.max(0.0005,_rdt))-_dtAvg)*0.05; fpsAvg=1/_dtAvg;
+    if(_fpsPin!=null) fpsAvg=_fpsPin;   // QA only (__hc.fpsPin)
+    _retargetFps(_rdt); }
   // ADAPTIVE QUALITY — setpoints derived from the DISPLAY-AWARE target (defend min(70, refresh), see _retargetFps)
-  if(started && (adaptTick=(adaptTick+1)%75)===0){   // check ~every 1.2s (was 2.5s) so lag is shed fast
+  if(started && !_NOADAPT && (adaptTick=(adaptTick+1)%75)===0){   // check ~every 1.2s (was 2.5s) so lag is shed fast
     // RENDER DISTANCE is the player's setting — HONORED exactly (no silent lowering). Adaptive quality only trims
     // internal resolution + shadow-refresh cadence to hold framerate, so "set 8ch" really renders 8ch.
     const baseShadow = CFG.quality==='Ultra'?2:3;
     if(fpsAvg<_fpsShed){                                                                        // SHED cost EARLY, cheapest-visual-loss first:
-      if(_pixelScale>0.51){ _pixelScale=Math.max(0.5,_pixelScale-0.12); applyResolution(); }     // 1) internal resolution (down to 0.5)
+      if(_pixelScale>0.51){ _pixelScale=Math.max(0.5,_pixelScale-0.08); applyResolution(); }     // 1) internal resolution (down to 0.5)
       else if(SHADOW_EVERY<6) SHADOW_EVERY++;                                                    // 2) refresh shadows less often
       else if(_godraysOn && godrayPass){ _godraysOn=false; }                                     // 3) drop god rays
       // BLOOM IS NEVER SHED (Ben 08-05: "the sun loses its glow sometimes"). It used to be step 4, the last resort. But bloom is
@@ -21405,11 +21566,11 @@ function loop(){ try{
       // below, one object at a time, when the real answer is that this step should not exist. Steps 1-3 (internal resolution to
       // 0.5, shadow cadence to 6, god rays off) are where the frames are; bloom is a half-res mip chain and was never worth a
       // feature going dark.
-    } else if(fpsAvg>_fpsRestore){                                                               // RESTORE in reverse only with real headroom
+    } else if(fpsAvg>_fpsRestore && (adaptTick/75|0)%2===0 && (_adaptRestoreTick=(_adaptRestoreTick+1)&1)===0){                 // RESTORE in reverse only with real headroom, half as often as shedding
       if(bloomPass && !bloomPass.enabled){ bloomPass.enabled=true; }
       else if(!_godraysOn && godrayPass){ _godraysOn=true; }
       else if(SHADOW_EVERY>baseShadow) SHADOW_EVERY--;
-      else if(_pixelScale<0.99){ _pixelScale=Math.min(1.0,_pixelScale+0.1); applyResolution(); }
+      else if(_pixelScale<0.99){ _pixelScale=Math.min(1.0,_pixelScale+0.04); applyResolution(); }
     }
     if(bloomPass && !bloomPass.enabled && (typeof wretch!=='undefined'&&wretch.boss&&wretch.active)) bloomPass.enabled=true;   // force the boss glow back on even with no fps headroom (it may have been shed before the fight began) (Ben 07-21)
   }
@@ -27839,7 +28000,11 @@ const view={ group:new THREE.Group(), mesh:null, id:'__none__', swing:0, stab:0,
   adsT:0, adsVel:0, settleT:0, lookSwayX:0, lookSwayY:0, prevYaw:null, prevPitch:null,   // scope raise-to-eye ease (adsT) + mouse-lag inertia + transition settle
   scopeFov:(()=>{ try{ const z=localStorage.getItem('hollowcraft_zoom'); return z?clamp(+z,1.4,16):7; }catch(e){ return 7; } })() };   // 1.4 = ~50x, the floor the scroll handler enforces; a saved value from before that change is still in range
 camera.add(view.group);
-const muzzleLight=new THREE.PointLight(0xffcc88,0,9,2); scene.add(muzzleLight);   // AR-15 muzzle flash lights the world briefly
+const muzzleLight=new THREE.PointLight(0xffcc88,0,9,2); scene.add(muzzleLight);
+// THE CABIN'S RACK LAMP IS BORN HERE, DARK. buildCabin used to create it a frame after the loading gate, which took the scene from
+// 24 to 25 point lights and re-keyed every lit material in the world: 304 shader builds in the first second of play, measured
+// 30 Nov. The light count is part of every program's key, so no light may enter the scene after boot -- see LIGHT_POOL.
+const cabinLamp=new THREE.PointLight(0xffd9a0,0,5.5,2); cabinLamp.position.set(0,-999,0); scene.add(cabinLamp);   // AR-15 muzzle flash lights the world briefly
 // A FILL LIGHT FOR WHAT IS IN YOUR HANDS (Ben 08-04: "i can still see inside the shotgun's stock when it is ads").
 // With the near-plane clipping fixed the stock was STILL a featureless black slab, and that turned out not to be clipping
 // at all: the game had no viewmodel light. heldLight serves torches and lanterns only, so a gun 18 cm from the eye was lit
@@ -28583,7 +28748,8 @@ function _dotReticleTex(){ if(_dotRetTex) return _dotRetTex;
   _dotRetTex=t; return t; }
 // The same rule as _dotReticleTex above, and this reticle needs it more: it is all strokes. R keeps K because it is a
 // proportion of the texture (the plane's size formula depends on 100/128); every WIDTH moves to PX.
-function _holoReticleTex(){ const S=64, K=S/256, PX=S/19, cv=document.createElement('canvas'); cv.width=cv.height=S; const x=cv.getContext('2d');
+let _holoRetTex=null;   // memoised like _dotRetTex: the aim loop asks for it every frame and compared a fresh texture each time
+function _holoReticleTex(){ if(_holoRetTex) return _holoRetTex; const S=64, K=S/256, PX=S/19, cv=document.createElement('canvas'); cv.width=cv.height=S; const x=cv.getContext('2d');
   const c=S/2, R=100*K;                                                                  // ring radius = 34 MOA, still 100/128 of the half-extent
   x.strokeStyle='rgba(255,40,30,0.30)'; x.lineWidth=1.0*PX; x.shadowColor='rgba(255,50,40,0.9)'; x.shadowBlur=1.8*PX;
   x.beginPath(); x.arc(c,c,R,0,6.2832); x.stroke();                                      // soft bloom halo under the ring
@@ -28600,7 +28766,7 @@ function _holoReticleTex(){ const S=64, K=S/256, PX=S/19, cv=document.createElem
   const t=new THREE.CanvasTexture(cv);
   // Mipmapped minification: the plane is ~19 device px wide at 720p and three times that on a 4K screen, so it is minified on
   // every display there is. LinearFilter alone meant no mip chain and one point sample per 13 texels.
-  t.generateMipmaps=true; t.minFilter=THREE.LinearMipmapLinearFilter; t.magFilter=THREE.LinearFilter; return t; }
+  t.generateMipmaps=true; t.minFilter=THREE.LinearMipmapLinearFilter; t.magFilter=THREE.LinearFilter; _holoRetTex=t; return t; }
 function buildHoloSight(){ const g=new THREE.Group();
   const body =new THREE.MeshPhongMaterial({color:0x141519,shininess:34,specular:0x2c3038});   // matte hard-anodised aluminum
   const metal=new THREE.MeshPhongMaterial({color:0x26282e,shininess:120,specular:0x5a6070});  // machined hardware
@@ -35048,7 +35214,8 @@ const _leafBlk=new Uint8Array(N_BLOCKS);
 for(const n of ['leaves','leaves_core','birch_leaves','birch_leaves_core','oak_leaves','oak_leaves_core'])
   if(BID[n]!=null) _leafBlk[BID[n]]=1;
 function _leafCanopyY(wx,wz,yTop,yBot){ const x=Math.floor(wx), z=Math.floor(wz);
-  for(let y=Math.floor(yTop); y>=Math.floor(yBot); y--){ const b=getBlock(x,y,z); if(b!==undefined && _leafBlk[b]) return y; }
+  const c=getChunk(x>>4,z>>4); if(!c||!c.generated||!c.blocks) return -1; const bl=c.blocks, lx=x&15, lz=z&15;   // one chunk fetch per column: this ran 10% of every sprint frame through getBlock
+  for(let y=Math.min(WH-1,Math.floor(yTop)); y>=Math.max(0,Math.floor(yBot)); y--){ if(_leafBlk[bl[idx(lx,y,lz)]]) return y; }
   return -1; }
 function _leafRespawn(i,aroundY){ let a=Math.random()*6.283, r=Math.random()*LEAF_R;
   const eye=camera.position, yTop=eye.y+LEAF_TOP, yBot=eye.y-LEAF_BOT;
@@ -38052,7 +38219,7 @@ function buildCabin(){ if(_cabinDone)return; const cx=spawnX+22, cz=spawnZ-14;
       const prong=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.20,0.14),rkD); prong.position.set(wallX+0.30, c.top+0.07, c.z); rack.add(prong);                     // upturned outer lip of the U
       const plate=new THREE.Mesh(new THREE.BoxGeometry(0.04,0.34,0.16),rkW); plate.position.set(wallX+0.02, c.top+0.02, c.z); rack.add(plate); }                    // wall plate behind each cradle
     const rg=buildBoltRifle(); rg.scale.setScalar(1.7); const rx=wallX+0.19; rg.position.set(rx,ry,rz); scene.add(rg);   // level in the cradles, scope up, bolt facing the room
-    const rl=new THREE.PointLight(0xffd9a0, 5, 5.5, 2); rl.position.set(wallX+0.85, ry+0.45, rz); scene.add(rl);
+    cabinLamp.position.set(wallX+0.85, ry+0.45, rz); cabinLamp.intensity=5;   // pre-created at boot: see cabinLamp
     cabinRifle={x:rx,y:ry,z:rz,mesh:rg,taken:false,rack,wallX,contacts:cradles}; }
   _cabinDone=true; }
 
@@ -40371,6 +40538,20 @@ function kindInst(kind, anyState){
   return null;
 }
 window.__hc={
+  warmGate(){ return { on:_warmGateOn, gated:_warmGateN, err:_warmGateErr }; },
+  progLog(){ return _progLog; },
+  lightLog(){ return _lightLog; },
+  uploadLogs(){ return {occ:_occLog.slice(-400), l3d:_l3dLog.slice(-400)}; },
+  gpuSpikes(th){ th=th||15; const n=T.count(), m=Math.min(n,PROF_RING), start=(T.idx()-m+PROF_RING)%PROF_RING; const out=[]; for(let i=0;i<m;i++){ const fi=(start+i)%PROF_RING; const g=T.gpuRing?T.gpuRing[fi*5]:0; if(g>th) out.push({t:+_frameStamp[fi].toFixed(0), gpu:+g.toFixed(1)}); } return out; },
+  hitchHist(th){ th=th||12; const n=T.count(), NS=T.NSYS, m=Math.min(n,PROF_RING), start=(T.idx()-m+PROF_RING)%PROF_RING; const by={}; let hit=0; const mk=()=>({n:0,ms:0,blk:0,gpu:0,mb:0,mbMax:0}); const bk={'12-16':mk(),'16-25':mk(),'25-50':mk(),'50+':mk()}; let okN=0, okMb=0, okBig=0;
+    for(let i=0;i<m;i++){ const fi=(start+i)%PROF_RING, f=T.frames[fi], mb=(_glBytesRing[fi]||0)/1048576; if(!(f>th)){ okN++; okMb+=mb; if(mb>2) okBig++; continue; } hit++;
+      { const b=f<16?bk['12-16']:f<25?bk['16-25']:f<50?bk['25-50']:bk['50+']; b.n++; b.ms+=f; b.blk+=_glBlockRing[fi]||0; b.gpu+=(T.gpuRing?T.gpuRing[fi*5]:0)||0; b.mb+=mb; if(mb>b.mbMax) b.mbMax=mb; }
+      let bs=-1,bv=0; for(let sI=0;sI<NS;sI++){ const v=T.ring[fi*NS+sI]; if(v>bv){ bv=v; bs=sI; } } const nm=bs<0?"?":TN[bs]; (by[nm]=by[nm]||{n:0,ms:0,max:0}); by[nm].n++; by[nm].ms+=f; by[nm].max=Math.max(by[nm].max,f); }
+    for(const k in by){ by[k].ms=+by[k].ms.toFixed(0); by[k].max=+by[k].max.toFixed(0); } for(const k in bk){ for(const q of ['ms','blk','gpu']) bk[k][q]=+bk[k][q].toFixed(0); bk[k].mb=+bk[k].mb.toFixed(1); bk[k].mbMax=+bk[k].mbMax.toFixed(1); }
+    const gpuAll=[], segMax=[0,0,0,0]; for(let i=0;i<m;i++){ const fi=(start+i)%PROF_RING; if(!T.gpuRing) break; gpuAll.push(T.gpuRing[fi*5]); for(let q=0;q<4;q++) segMax[q]=Math.max(segMax[q],T.gpuRing[fi*5+1+q]); } gpuAll.sort((x,y)=>x-y); const gq=f=>+(gpuAll[Math.min(gpuAll.length-1,Math.floor(f*gpuAll.length))]||0).toFixed(1);
+    const worst=[]; const _gpuSpikeT=[]; for(let i=0;i<m;i++){ const fi=(start+i)%PROF_RING, f=T.frames[fi]; if(f>th){ const secs=[]; for(let sI=0;sI<NS;sI++){ const v=T.ring[fi*NS+sI]; if(v>0.8) secs.push(TN[sI]+'='+v.toFixed(1)); } worst.push({f:+f.toFixed(1), gpu:+(T.gpuRing?T.gpuRing[fi*5]:0).toFixed(1), scene:+(T.gpuRing?T.gpuRing[fi*5+3]:0).toFixed(1), comp:+(T.gpuRing?T.gpuRing[fi*5+4]:0).toFixed(1), mb:+((_glBytesRing[fi]||0)/1048576).toFixed(1), blk:+(_glBlockRing[fi]||0).toFixed(1), secs:secs.join(' ')}); } } worst.sort((x,y)=>y.f-x.f);
+    return {frames:m, over:hit, by, buckets:bk, okFrames:{n:okN, mb:+okMb.toFixed(1), over2MB:okBig}, worst:worst.slice(0,24), gpu:{p50:gq(0.5), p90:gq(0.9), p99:gq(0.99), max:gq(0.999), over20:gpuAll.filter(v=>v>20).length, segMax:segMax.map(v=>+v.toFixed(1))}}; },
+  gateDiag(){ const st={n:0,generated:0,decorating:0,dirty:0,meshed:0}; world.forEach(c=>{ st.n++; if(c.generated)st.generated++; if(c.decorating)st.decorating++; if(c.dirty)st.dirty++; if(c.meshed)st.meshed++; }); return {chunks:st, occ:{N:OCC_N, builds:_occBuilds, lastMs:+_occMs.toFixed(1)}, loopErr:window._loopErr||null, warm:_warmGateN, isWebGL2:renderer.capabilities.isWebGL2, notReady:(renderer.info.programs||[]).filter(p=>p.isReady&&!p.isReady()).length, programs:(renderer.info.programs||[]).length, disjoints:PERF.gpu.disjoints, gpuSamples:PERF.gpu.samples, pixelScale:+_pixelScale.toFixed(2), draws:renderer.info.render.calls, skyMax:_skyMax.map(v=>+v.toFixed(1)), genSlice:PERF.genColumnSlice, bcs:Object.fromEntries(Object.entries(_bcsMax).map(([k,v])=>[k,+v.toFixed(1)]))}; },
   // QA: "it lost its texture" as a number. A tile that reads as lost is a tile with no VARIANCE — one flat colour
   // across its 128x128 cell — and that is measurable off the atlas without looking at a single object that wears it.
   // Reports mean colour and per-channel sd for every tile in the atlas (or the named ones), sorted flattest first, so
