@@ -50,7 +50,7 @@ if(!NOPERF){
 const feedPath = path.join(ROOT,'data','feed.json'); fs.mkdirSync(path.dirname(feedPath),{recursive:true});
 const feed = fs.existsSync(feedPath) ? JSON.parse(fs.readFileSync(feedPath,'utf8')) : [];
 const id = 'H-'+new Date().toISOString().replace(/[-:]/g,'').slice(0,15)+'Z';
-const low = perf ? Math.min(...Object.values(perf).map(v=>v.low1)) : null;
+const low = perf ? Math.min(...Object.values(perf).filter(v=>v&&typeof v==='object').map(v=>v.low1)) : null;   // hostLoadPct and floorMet sit beside the scenes; the first advisory ticket read them as scenes and wrote NaN
 const headline = subject + (perf ? ` | 1% low ${low} fps${perf.floorMet?'':' (FLOOR UNMET, host load '+perf.hostLoadPct+'%)'}` : '') + ` | co-op ${mpPass}/${mpPass}`;
 feed.push({ id, at:new Date().toISOString(), headline, perf, coop:{pass:mpPass, fail:mpFail}, tests:mpPass+1 });
 fs.writeFileSync(feedPath, JSON.stringify(feed,null,1)+'\n');
