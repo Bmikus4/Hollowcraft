@@ -2542,9 +2542,22 @@ const PERF = {
   //   a declared 2.5 ms slice with a tail to 24 ms, meshing 3.9-4.2 ms, and the two stacked — the worst frames
   //   read "gen 18.0 + mesh 6.4". This stops them compounding; it cannot fix a single unit bigger than the
   //   whole budget, which needs generateChunk split or moved off-thread.
-  streamBudgetMs: 8,
+  // ---- 8 -> 4, AND THE ROOM 11.1 -> 6 (2 Dec, the 90 fps floor on the forest sprint). ----
+  // THE ROOM TARGET is the CPU ms a streaming frame may fill to before the slice is cut (see streamChunks); the budget
+  // is the admission gate on the next unit. 11.1 was the 90 fps period itself, with no margin for a unit that finishes
+  // past its check or for the draw running longer than the frame before, and that margin was the sprint's 12-16 ms
+  // bucket. Swept on bench/perf-run.mjs --quick B2o (p99 ms / frames over 12 ms per run): 11.1/8 17.0-17.8 / 125-160;
+  // 9/8 17.5-18.9 / 109-113; 7.5/5 14.8-15.7 / 78-83; 6/4 12.2-13.2 / 39-59 at 25% host load; 5/3 10.7-12.1 / 24-35.
+  // THE PRICE IS POP-IN AT DISTANCE, and it is why this stops at 6 rather than 5: streaming throughput is what the room
+  // buys. Sampled every half second through the sprint (bench/tmp-progwhy.mjs): at 11.1 the 7x7 round the player
+  // averaged 3.3 unmeshed chunks and the ring 58; at 5, 5.8 and 163, and after the sprint 160 of 289 ring chunks were
+  // meshed against 261. Walking is 2.5x slower than the sprint, so a slice this size keeps up with it. ?streamroom=
+  // and ?streambudget= sweep both; Ben's dial if the pop-in reads worse than the hitch did.
+  streamBudgetMs: 4,
+  streamRoomMs: 6,
   streamAdmitSafety: 1.0,     // multiplier on the cost estimate; >1 is more cautious, starves streaming sooner
 };
+try{ const _sq=new URLSearchParams(location.search); if(_sq.get('streamroom')) PERF.streamRoomMs=+_sq.get('streamroom'); if(_sq.get('streambudget')) PERF.streamBudgetMs=+_sq.get('streambudget'); }catch(e){}
 PERF.baseline = { streamBudgetMs: 0, preloadSliceMs: 5, brainScanSlice: 0, genColumnSlice: 0 };   // V6 flag matrix: restore any of these and the game is the old game
 // ?perfoff=a,b,c  restores those flags to their baseline value AT BOOT — the only way to A/B a change whose
 // whole effect is on the first encounter (shader compilation), where flipping a flag mid-session is too late.
@@ -6890,10 +6903,12 @@ let _warmGateOn=false, _warmGateN=0, _warmGateErr=null; const _progLog=[], _warm
 // material prepared twice, and getParameters+getProgram at 3.6 s of a 34 s run. Binding the live target around the
 // compile makes the warm the real one; the canvas variant is never made.
 function _hcCompile(obj){ let rt=null; try{ rt=(_rtPath&&_sceneRT)||null; }catch(e){}
-  const prev=renderer.getRenderTarget(); if(rt) renderer.setRenderTarget(rt);
-  try{ renderer.compile(obj,camera,scene); } finally { if(rt) renderer.setRenderTarget(prev); } }
+  const prev=renderer.getRenderTarget(); if(rt) renderer.setRenderTarget(rt); const _t0=performance.now();
+  try{ renderer.compile(obj,camera,scene); } finally { if(rt) renderer.setRenderTarget(prev); _bcsNote('compile', performance.now()-_t0); } }
 if(Q.get('perf')){ THREE.Object3D.prototype.onBeforeRender=function(r,sc,cam,geo,mat){ const im=mat&&mat.map&&mat.map.image; window.__curObj=(this.name||this.type)+'|'+(mat&&(mat.name||mat.type))+'|v='+(geo&&geo.attributes&&geo.attributes.position?geo.attributes.position.count:0)+'|inst='+(this.isInstancedMesh?this.count:0)+'|map='+(im?(im.width+'x'+im.height):'-'); }; }
-const _bcsMax={}, _occLog=[], _l3dLog=[]; const _lightLog=[]; let _lightPrev=new Map();
+const _bcsMax={}, _bcsOver={}, _bcsSum={}, _occLog=[], _l3dLog=[];
+function _bcsNote(k,ms){ _bcsMax[k]=Math.max(_bcsMax[k]||0,ms); _bcsSum[k]=(_bcsSum[k]||0)+ms; if(ms>6) _bcsOver[k]=(_bcsOver[k]||0)+1; }   // per chunk-build step: worst, total, and how often it blew a frame's budget
+const _lightLog=[]; let _lightPrev=new Map();
 function _lightSample(){ const cur=new Map(); scene.traverseVisible(o=>{ if(o.isLight) cur.set(o.uuid,(o.type||'')+':'+(o.name||'')+':'+(o.intensity!=null?o.intensity.toFixed(2):'')); }); if(cur.size===_lightPrev.size){ let same=true; for(const k of cur.keys()) if(!_lightPrev.has(k)){ same=false; break; } if(same){ _lightPrev=cur; return; } } const added=[], removed=[]; for(const [k,v] of cur) if(!_lightPrev.has(k)) added.push(v); for(const [k,v] of _lightPrev) if(!cur.has(k)) removed.push(v); let pt=0; for(const v of cur.values()) if(v.startsWith('PointLight')) pt++; _lightLog.push({t:+performance.now().toFixed(0), n:cur.size, pt, added:added.slice(0,6), removed:removed.slice(0,6)}); _lightPrev=cur; }
 { const _obc=THREE.Material.prototype.onBeforeCompile; THREE.Material.prototype.onBeforeCompile=function(p,r){ if(_progLog.length<600){ const k={}; for(const f of ["shaderID","instancing","instancingColor","map","fog","useFog","fogExp2","numDirLights","numPointLights","numSpotLights","numHemiLights","numDirLightShadows","numPointLightShadows","numSpotLightShadows","shadowMapEnabled","shadowMapType","doubleSided","flipSided","vertexColors","flatShading","alphaTest","toneMapping","dithering","outputColorSpace","useLegacyLights","skinning","morphTargets","customProgramCacheKey","vertexUvs","vertexAlphas","alphaHash","transmission","envMap","lightMap","aoMap","emissiveMap","bumpMap","normalMap","displacementMap","specularMap","alphaMap","premultipliedAlpha","logarithmicDepthBuffer","depthPacking","sizeAttenuation"]) k[f]=p[f]; _progLog.push({t:+performance.now().toFixed(0),uuid:(this&&this.uuid||'none').slice(0,8),name:this&&this.name||'',type:this&&this.type,k,st:(new Error().stack||'').split('\n').slice(2,7).map(x=>x.trim().replace(/https?:\/\/[^/]+\//,'').replace(/^at /,'')).join('<')}); } return _obc.call(this,p,r); }; } const _warmSeen=new WeakSet(), _warmGateOff=!!Q.get('nowarmgate');
 { const _add=THREE.Object3D.prototype.add;
@@ -13285,6 +13300,15 @@ function _modelLit(m){
   m.customProgramCacheKey=()=>'modellit';
   m.userData.modelLit=true;                                  // the flag addIM binds the chunk volume on: a torch's wood, its flame and the rest are not on this path and must not be cloned per chunk
   return m; }
+// ---- ONE MATERIAL PER MODEL KIND, NOT ONE PER CHUNK BUILD. ----
+// Every branch below used to construct its materials afresh each time a chunk was built, so a world of 231 chunks carried
+// 314 distinct materials, 277 of them used by exactly one chunk (bench/tmp-chunkmats.mjs). Each one is a program
+// selection at the warm compile and at its first draw, its own uniform upload on every draw, and a dispose when the
+// chunk goes: measured as the 'models' and 'swap' steps of buildChunkStaged at 14 ms each on the forest sprint. A
+// candle is a candle in every chunk. The lit ones still take their per-chunk light volume through _chunkMat, which
+// clones from this shared template; what is shared is the template, so drainDisposals must leave it alone (userData.shared).
+const _mdlMats=new Map();
+function _mdlMat(key, make){ let m=_mdlMats.get(key); if(!m){ m=make(); m.userData=m.userData||{}; m.userData.shared=true; _mdlMats.set(key,m); } return m; }
 function buildModelBlocks(c,g){
   c.emitters=[];
   const list=[], flames=[]; const cx0=c.cx*CK, cz0=c.cz*CK;
@@ -13408,13 +13432,13 @@ function buildModelBlocks(c,g){
             arr=list; addIM(_mergeGeos(geos), metal, y0, false); }
           arr=keep; }
         continue; }
-      if(m==='candle'){ addIM(cyl(0.06,0.07,0.3,6), new THREE.MeshPhongMaterial({color:0xe8dcc0,shininess:10}), 0.15); continue; }
+      if(m==='candle'){ addIM(cyl(0.06,0.07,0.3,6), _mdlMat('candle',()=>new THREE.MeshPhongMaterial({color:0xe8dcc0,shininess:10})), 0.15); continue; }
       // FIREWOOD IS SPLIT LOGS, NOT DOWELS (Ben 08-11: "make thicker and texture campfire logs"). Radius 0.07 is a broom
       // handle; 0.125 is a piece of wood someone put on a fire. Bark, too: the material was flat 0x3a2a1a, and 0x3a2a1a with
       // a bark tile over it is nearly black, so the tint is lifted to 0x7a6350 for the map to multiply into — the same
       // reasoning as the `_tint` lerp further down this loop, just aimed at wood that should still read as dark and sooty.
       // ry=2 repeats the tile twice along the log's length: one tile stretched over 0.92 turns bark into smears.
-      if(m==='campfire'){ const wood=new THREE.MeshLambertMaterial({map:tileTex('log_side',2,1),color:0x7a6350}); const logGeo=cyl(0.125,0.125,0.92,7);
+      if(m==='campfire'){ const wood=_mdlMat('campfire.wood',()=>new THREE.MeshLambertMaterial({map:tileTex('log_side',2,1),color:0x7a6350})); const logGeo=cyl(0.125,0.125,0.92,7);
         // SEATED ON THE GROUND (Ben 08-05: "make sure campfires are actually seated on the ground"). The logs are cylinders
         // laid nearly flat, so the centre height IS the radius — at anything less the fire hovers, at anything more it sinks.
         // That coupling is why this number moved with the thickness above.
@@ -13434,14 +13458,14 @@ function buildModelBlocks(c,g){
         // Six lumps welded into ONE geometry, because addIM instances a single geometry across every campfire in the chunk and six
         // separate calls would be six instanced meshes for the same handful of blocks. The offsets are baked into the geometry, the
         // way the camera bracket and the shotgun bead are, since addIM can only place instances at the block centre.
-        { const coal=new THREE.MeshPhongMaterial({color:0x1b1512, emissive:0x7a2103, emissiveIntensity:1.0, shininess:8});
+        { const coal=_mdlMat('campfire.coal',()=>new THREE.MeshPhongMaterial({color:0x1b1512, emissive:0x7a2103, emissiveIntensity:1.0, shininess:8}));
           const lumps=[[0,0,0,0.16,0.09],[0.15,-0.004,0.07,0.13,0.075],[-0.14,-0.006,0.09,0.12,0.07],
                        [0.08,-0.008,-0.15,0.12,0.065],[-0.1,-0.009,-0.12,0.11,0.062],[0.17,-0.01,-0.04,0.10,0.058]];
           const geos=lumps.map(([lx2,ly2,lz2,w,h])=>{ const gm=box(w,h,w*0.92); gm.translate(lx2,ly2,lz2); return gm; });
           addIM(_mergeGeos(geos), coal, 0.055, false); }
         // …and the heat in the gaps between them: a small, DIM bed, kept below the coals' own tops so it is glow leaking out from
         // under the lumps rather than a dome sitting on them. 0.2 x 0.18 tops out at 0.061 against coal tops at 0.10.
-        addIM(sphereG(0.2), new THREE.MeshBasicMaterial({color:0xc03408}), 0.025, false, im=>im.scale.set(1,0.18,1)); continue; }
+        addIM(sphereG(0.2), _mdlMat('campfire.ember',()=>new THREE.MeshBasicMaterial({color:0xc03408})), 0.025, false, im=>im.scale.set(1,0.18,1)); continue; }
       // A REAL A-FRAME (Ben's backlog item 27: "redo the tent: modelled properly, placeable on the ground, sleepable"). What was here was
       // two canvas planes leaning against each other and one vertical pole through the middle of them — from any angle but dead-on it read
       // as an X of cloth, and the pole was inside the tent where a ridge pole is not.
@@ -13450,8 +13474,8 @@ function buildModelBlocks(c,g){
       // is a tent with a back and an open front rather than a tunnel. The front is deliberately left open.
       //   IT SITS ON THE CELL FLOOR. The old panels were centred at y 0.46 with a 1.15 height, so their bottom edge hung 12 cm under the
       // block and the tent looked sunk into the ground on flat terrain.
-      if(m==='tent'){ const canvas=new THREE.MeshPhongMaterial({color:0x7a6a48,side:THREE.DoubleSide,shininess:4}), pole=new THREE.MeshLambertMaterial({color:0x3a2a1a});
-        const bedroll=new THREE.MeshLambertMaterial({color:0x8a5a3a});
+      if(m==='tent'){ const canvas=_mdlMat('tent.canvas',()=>new THREE.MeshPhongMaterial({color:0x7a6a48,side:THREE.DoubleSide,shininess:4})), pole=_mdlMat('tent.pole',()=>new THREE.MeshLambertMaterial({color:0x3a2a1a}));
+        const bedroll=_mdlMat('tent.bedroll',()=>new THREE.MeshLambertMaterial({color:0x8a5a3a}));
         for(const s of [-1,1]){ const im=new THREE.InstancedMesh(planeG(0.98,1.02),canvas,arr.length); im.castShadow=true; im.receiveShadow=true;
           for(let i=0;i<arr.length;i++){ const a=arr[i]; _e.set(0,0,s*0.46); _q.setFromEuler(_e); _v.set(a[0]+0.5+s*0.225,a[1]+0.46,a[2]+0.5); m4.compose(_v,_q,_one); im.setMatrixAt(i,m4); }
           im.instanceMatrix.needsUpdate=true; _mbBind(im,canvas,arr); g.add(im); }
@@ -13462,8 +13486,8 @@ function buildModelBlocks(c,g){
         // number there is silently dropped and the wall would sit in the middle of the tent.
         { const back=planeG(0.86,0.72); back.rotateY(Math.PI/2); back.translate(0,0,-0.47); addIM(back, canvas, 0.40, false); }   // rear wall — a tent has a back
         addIM(box(0.6,0.09,0.86), bedroll, 0.045); continue; }                                          // the bedroll, flat on the cell floor
-      if(m==='slab'){ addIM(box(1,0.5,1), new THREE.MeshLambertMaterial({map:tileTex('planks')}), 0.25); continue; }   // textured bottom slab
-      if(m==='stairs'){ const wm=new THREE.MeshLambertMaterial({map:tileTex('planks')}); addIM(box(1,0.5,1), wm, 0.25);   // bottom slab (all stairs)
+      if(m==='slab'){ addIM(box(1,0.5,1), _mdlMat('planks',()=>new THREE.MeshLambertMaterial({map:tileTex('planks')})), 0.25); continue; }   // textured bottom slab
+      if(m==='stairs'){ const wm=_mdlMat('planks',()=>new THREE.MeshLambertMaterial({map:tileTex('planks')})); addIM(box(1,0.5,1), wm, 0.25);   // bottom slab (all stairs)
         const F=bd.dir, fv={n:[0,1],s:[0,-1],e:[1,0],w:[-1,0]}[F];                                     // AUTO-CORNER: a stair facing a perpendicular stair becomes an outer L-corner
         const perp=(gid)=>{ const g=(B[gid]&&B[gid].model==='stairs')?B[gid].dir:null; if(!g)return null; return ((F==='n'||F==='s')?(g==='e'||g==='w'):(g==='n'||g==='s'))?g:null; };
         const straight=[], corners={};
@@ -13474,11 +13498,11 @@ function buildModelBlocks(c,g){
         if(straight.length){ const up=box(1,0.5,0.5); if(F==='n')up.translate(0,0,0.25); else if(F==='s')up.translate(0,0,-0.25); else if(F==='e')up.translate(0.25,0,0); else up.translate(-0.25,0,0); put(up,straight); }
         for(const key in corners){ const q=box(0.5,0.5,0.5); q.translate(key.indexOf('e')>=0?0.25:-0.25,0,key.indexOf('n')>=0?0.25:-0.25); put(q,corners[key]); }
         continue; }
-      if(m==='corner'){ const wm=new THREE.MeshLambertMaterial({map:tileTex('planks')}); addIM(box(1,0.5,1), wm, 0.25);   // bottom slab + a raised QUARTER in the facing corner
+      if(m==='corner'){ const wm=_mdlMat('planks',()=>new THREE.MeshLambertMaterial({map:tileTex('planks')})); addIM(box(1,0.5,1), wm, 0.25);   // bottom slab + a raised QUARTER in the facing corner
         const d=bd.dir, q=box(0.5,0.5,0.5); q.translate(d.indexOf('e')>=0?0.25:-0.25, 0, d.indexOf('n')>=0?0.25:-0.25);
         addIM(q, wm, 0.75); continue; }
       if(m==='roof'){ roofGeos();
-        const plankMat=new THREE.MeshLambertMaterial({map:tileTex('planks'),side:THREE.DoubleSide}), tileMat=new THREE.MeshLambertMaterial({map:tileTex(bd.tile||'roof_tile'),side:THREE.DoubleSide});
+        const plankMat=_mdlMat('planks.ds',()=>new THREE.MeshLambertMaterial({map:tileTex('planks'),side:THREE.DoubleSide})), tileMat=_mdlMat('roof.'+(bd.tile||'roof_tile'),()=>new THREE.MeshLambertMaterial({map:tileTex(bd.tile||'roof_tile'),side:THREE.DoubleSide}));
         const rot={n:0,e:Math.PI/2,s:Math.PI,w:-Math.PI/2}[bd.dir]||0;
         const putRoof=(geo,mat,cells)=>{ if(!cells.length) return; const im=new THREE.InstancedMesh(geo,mat,cells.length); im.castShadow=true; im.receiveShadow=true;
           for(let i=0;i<cells.length;i++){ const a=cells[i]; _e.set(0,rot,0); _q.setFromEuler(_e); _v.set(a[0]+0.5,a[1]+0.5,a[2]+0.5); m4.compose(_v,_q,_one); im.setMatrixAt(i,m4); }
@@ -13493,14 +13517,14 @@ function buildModelBlocks(c,g){
             let t=(bd2&&bd2.cat!=='air')?((bd2.t&&bd2.t[1])||bd2.tile):null;
             if(!t||TILEIDX[t]==null) t='log_side';
             (byTile[t]=byTile[t]||[]).push(a); }
-          for(const t in byTile) putRoof(_roofWedgeSide, new THREE.MeshLambertMaterial({map:tileTex(t),side:THREE.DoubleSide}), byTile[t]); }
+          for(const t in byTile) putRoof(_roofWedgeSide, _mdlMat('roof.'+t,()=>new THREE.MeshLambertMaterial({map:tileTex(t),side:THREE.DoubleSide})), byTile[t]); }
         continue; }
       // THE SEVEN SHARED PROPS — bed, bed_head, flower_pot, potted_fern, rocking_chair, font, bell, bell_button.
       // Their geometry now lives in PROP_PARTS, which the item view reads too; see the note there for why the
       // parts rather than the object are the shared thing. This branch sits where those seven inline ones did,
       // ahead of the per-block-clone dispatch, so the world keeps the instanced path it has always had.
       if(PROP_PARTS[m]){ for(const p of PROP_PARTS[m](bd,m)) addIM(p[0], p[1], 0); continue; }
-      if(m==='sign'){ const wood=new THREE.MeshLambertMaterial({map:tileTex('planks')}), iron=new THREE.MeshLambertMaterial({color:0x24242a,shininess:60});
+      if(m==='sign'){ const wood=_mdlMat('planks',()=>new THREE.MeshLambertMaterial({map:tileTex('planks')})), iron=_mdlMat('sign.iron',()=>new THREE.MeshLambertMaterial({color:0x24242a,shininess:60}));
         const board=box(0.82,0.42,0.06); board.translate(0,0.5,0); addIM(board, wood, 0);   // wooden hanging board
         const parts=[]; const top=box(0.86,0.05,0.05); top.translate(0,0.82,0); parts.push(top);   // wrought-iron bar + spiral curls along the top
         for(const sx of [-0.36,0.36]){ const r1=new THREE.TorusGeometry(0.07,0.016,6,14,4.7); r1.rotateX(Math.PI/2); r1.translate(sx,0.9,0); parts.push(r1);
@@ -13526,7 +13550,7 @@ function buildModelBlocks(c,g){
         // chunk rebuild overwrites its own entries rather than growing the list.
         for(const a of arr) _icbmBoards.set(a[0]+','+a[1]+','+a[2], {x:a[0],y:a[1],z:a[2]});
         continue; }
-      if(m==='camera'){ const shell=new THREE.MeshLambertMaterial({color:0x3a3d44}), lens=new THREE.MeshBasicMaterial({color:0x0a0c10}), led=new THREE.MeshBasicMaterial({color:0xd02020});
+      if(m==='camera'){ const shell=_mdlMat('camera.shell',()=>new THREE.MeshLambertMaterial({color:0x3a3d44})), lens=_mdlMat('camera.lens',()=>new THREE.MeshBasicMaterial({color:0x0a0c10})), led=_mdlMat('camera.led',()=>new THREE.MeshBasicMaterial({color:0xd02020}));
         // addIM's THIRD ARGUMENT IS A Y OFFSET, NOT A ROTATION. This passed `rot` (0 or 1) into it, so camera_z landed at yo=0 by
         // luck while camera_x was lifted a whole block off its mount, and NEITHER facing was ever rotated -- addIM does not rotate
         // at all. The branches that do turn their geometry build their own InstancedMesh (see the roof), so the turn has to happen
@@ -13540,7 +13564,7 @@ function buildModelBlocks(c,g){
         const ey=box(0.14,0.14,0.05);  ey.translate(0,0.64,0.16);    put(ey, lens);         // the lens faces +z before rotation
         const dot=box(0.04,0.04,0.03); dot.translate(0.09,0.74,0.15);put(dot, led);         // recording light
         continue; }
-      if(m==='monitor'){ const case_=new THREE.MeshLambertMaterial({map:tileTex('ind_metal')}), dark=new THREE.MeshLambertMaterial({color:0x14161a});
+      if(m==='monitor'){ const case_=_mdlMat('monitor.case',()=>new THREE.MeshLambertMaterial({map:tileTex('ind_metal')})), dark=_mdlMat('monitor.dark',()=>new THREE.MeshLambertMaterial({color:0x14161a}));
         // The BEZEL only. The glowing face is a per-monitor quad in SCR.group (see scrBuildScreen) because each screen samples a
         // different tile of the shared target, and an instanced batch cannot carry per-instance uv offsets.
         // Same addIM yo-not-rotation bug as the camera above, and the same fix.
@@ -13577,7 +13601,7 @@ function buildModelBlocks(c,g){
           if(!screens[sk]) screens[sk]={tune:null};
           scrBuildScreen(wx,wy,wz,id); }
         continue; }
-      if(m==='furnace'){ const stone=new THREE.MeshLambertMaterial({map:tileTex('cobble')}), iron=new THREE.MeshLambertMaterial({color:0x26262c}), dk=new THREE.MeshLambertMaterial({color:0x120e0c});
+      if(m==='furnace'){ const stone=_mdlMat('furnace.stone',()=>new THREE.MeshLambertMaterial({map:tileTex('cobble')})), iron=_mdlMat('furnace.iron',()=>new THREE.MeshLambertMaterial({color:0x26262c})), dk=_mdlMat('furnace.dark',()=>new THREE.MeshLambertMaterial({color:0x120e0c}));
         // body with a REAL recessed firebox pocket in each face (0.54w × 0.40h opening, 0.18 deep): core + top/bottom
         // bands + corner pillars leave the maws genuinely open, so fire/glow/item live INSIDE the furnace, not on its skin
         const core=box(0.56,0.72,0.56); core.translate(0,0.36,0); addIM(core, stone, 0);              // pocket back walls
@@ -13624,7 +13648,7 @@ function buildModelBlocks(c,g){
         for(let di=0;di<4;di++) put(_chainlinkArm(dirs[di][0],dirs[di][1]), cells[di], 'clArm');
         put(_chainlinkPost(), posts, 'clPost');
         continue; }
-      if(m==='bars'){ const bmat=new THREE.MeshPhongMaterial({color:0x9aa0aa, shininess:70, specular:0x6b7078}); addIM(_barsGeo(), bmat, 0.5); continue; }   // thick metal bars, base on the floor
+      if(m==='bars'){ const bmat=_mdlMat('bars',()=>new THREE.MeshPhongMaterial({color:0x9aa0aa, shininess:70, specular:0x6b7078})); addIM(_barsGeo(), bmat, 0.5); continue; }   // thick metal bars, base on the floor
       // SANDBAGS take the instanced path and never reach the clone branch below, because a wall is the common case and a
       // clone per cell is a draw call per cell. Two meshes per chunk regardless of how long the wall is.
       if(m==='sandbag'){ const mat=_sandbagMat(); const cells=[[],[]];
@@ -13898,7 +13922,7 @@ function updateFlashlight(t){
 }
 function disposeChunkMeshes(c){
   if(!c.group) return;
-  c.group.traverse(o=>{ if(o.isMesh||o.isInstancedMesh){ o.geometry.dispose(); if(o.userData.modelMat) o.userData.modelMat.dispose();
+  c.group.traverse(o=>{ if(o.isMesh||o.isInstancedMesh){ o.geometry.dispose(); if(o.userData.modelMat && !(o.userData.modelMat.userData&&o.userData.modelMat.userData.shared)) o.userData.modelMat.dispose();
     if(o.material && o.material.userData && o.material.userData.chunkClone) o.material.dispose(); } });   // dispose per-chunk light-bound material clones (shared templates are never disposed)
   chunkRoot.remove(c.group); c.group=null; c.meshed=false;
   if(c.light3D){ c.light3D.dispose(); c.light3D=null; }   // free the per-chunk block-light volume
@@ -13996,8 +14020,8 @@ function buildChunkStaged(c){
     if(_hasDeco(c) && !c._decoMeshSeat){ c._decoMeshSeat=1; decoSeatChunk(c); }
     _stagedC=c;
     c._oldL=c.light3D; c.light3D=null;                 // stash the old light volume: the OLD group's materials still sample it until the swap — bake must not dispose or mutate it
-    { const t0=performance.now(); buildLightTexture(c); const t1=performance.now(); bakeSkyFlood(c); const t2=performance.now(); _bcsMax.light=Math.max(_bcsMax.light||0,t1-t0); _bcsMax.flood=Math.max(_bcsMax.flood||0,t2-t1); }                                   // must precede snapshotChunk: that is where the flood is claimed for this chunk, and both mesh stages read it
-    { const t0=performance.now(); snapshotChunk(c); _bcsMax.snap=Math.max(_bcsMax.snap||0,performance.now()-t0); }   // one linear copy; all passes read the flat snapshot, not the world Map
+    { const t0=performance.now(); buildLightTexture(c); const t1=performance.now(); bakeSkyFlood(c); const t2=performance.now(); _bcsNote('light',t1-t0); _bcsNote('flood',t2-t1); }                                   // must precede snapshotChunk: that is where the flood is claimed for this chunk, and both mesh stages read it
+    { const t0=performance.now(); snapshotChunk(c); _bcsNote('snap',performance.now()-t0); }   // one linear copy; all passes read the flat snapshot, not the world Map
     _stagedG=new THREE.Group(); _stagedG.position.set(c.cx*CK,0,c.cz*CK);
     c._stA=0; c._stB=0;
   }
@@ -14021,13 +14045,13 @@ function buildChunkStaged(c){
   // hasWater too, for kelp (#67): an all-sea chunk holds no cross BLOCK and would never have built a foliage mesh at all.
   if(c._stB===3){ const _tF=performance.now();
   if(c.hasCross || c.hasWater){ const fg=foliageMesh(c); if(fg===undefined) return false; if(fg){ fg.computeBoundingSphere(); const m=new THREE.Mesh(fg,_fm); m.castShadow=false; m.receiveShadow=true; m.userData.detail=1; m.userData.baseMat=foliageMat; g.userData.foliage=m; g.add(m); } }   // detail=1: suppressible in the fogged far rings
-  _bcsMax.foliage=Math.max(_bcsMax.foliage||0,performance.now()-_tF); c._stB=4; if(performance.now()>_meshDeadline) return false; }
+  _bcsNote('foliage',performance.now()-_tF); c._stB=4; if(performance.now()>_meshDeadline) return false; }
   if(c._stB===4){ const _tW=performance.now();
   if(c.hasWater){ const wg=waterMesh(c); if(wg){ wg.computeBoundingSphere(); const m=new THREE.Mesh(wg,waterMat); m.castShadow=false; m.receiveShadow=false; m.renderOrder=3; m.userData.detail=1; g.userData.water=m; g.add(m); } }
-  _bcsMax.water=Math.max(_bcsMax.water||0,performance.now()-_tW); c._stB=5; if(performance.now()>_meshDeadline) return false; }
+  _bcsNote('water',performance.now()-_tW); c._stB=5; if(performance.now()>_meshDeadline) return false; }
   if(c._stB===5){ const _tM=performance.now();
   if(c.hasModel) buildModelBlocks(c,g); else c.emitters=[];
-  _bcsMax.models=Math.max(_bcsMax.models||0,performance.now()-_tM); c._stB=6; if(performance.now()>_meshDeadline) return false; }
+  _bcsNote('models',performance.now()-_tM); c._stB=6; if(performance.now()>_meshDeadline) return false; }
   const _tR=performance.now();
   _lampRegister(c);   // remember this chunk's lights so they survive it unloading — see updateLampHalos
   if(c.group){ chunkRoot.remove(c.group); _disposeQ.push(c.group); }   // off the scene now, freed by drainDisposals a frame or two later: the frees were 10 ms of the swap   // dispose the OLD group only now (it stayed visible through the stage gap); light3D deliberately NOT touched here
@@ -14038,8 +14062,8 @@ function buildChunkStaged(c){
   c.dirty = !!c._reRemesh; c._reRemesh=false;                    // stale-snapshot guard (see markRemesh): stay dirty so the opaque pass reruns against the edited blocks
   if(c.dirty) remeshSet.add(key(c.cx,c.cz));
   _stagedC=null; _stagedG=null; c._stA=0; c._stB=0;
-  _bcsMax.swap=Math.max(_bcsMax.swap||0,performance.now()-_tR); const _tV=performance.now();
-  computeVisGraph(c); _bcsMax.vis=Math.max(_bcsMax.vis||0,performance.now()-_tV);                  // 6-face connectivity for occlusion culling (see cullChunks)
+  _bcsNote('swap',performance.now()-_tR); const _tV=performance.now();
+  computeVisGraph(c); _bcsNote('vis',performance.now()-_tV);                  // 6-face connectivity for occlusion culling (see cullChunks)
   // NOTE: do NOT force sunLight.shadow.needsUpdate here. autoUpdate is off and the SHADOW_EVERY cadence
   // (loop, ~1-in-2/3 frames) already re-bakes the map — which picks up this new geometry within a couple
   // frames anyway. Forcing it per-meshed-chunk re-rendered the ENTIRE shadow pass EVERY frame while
@@ -14270,7 +14294,7 @@ function streamChunks(genBudget, meshBudget){
   // THE SLICE IS THE FRAME'S HEADROOM (30 Nov): 11.1 ms for 90 fps, less what the previous frame spent outside streaming,
   // split 40/60 between generation and meshing and clamped to [0.6, 5] ms. A fixed 2.5 + 3.5 ms on top of a 7 ms forest
   // frame was the 12-16 ms bucket of the straight sprint; a fixed slice on a light frame wasted the room it had.
-  const _room = _loading ? 28 : Math.max(1.2, Math.min(10, 11.1 - Math.max(0, _lastCpuMs - _lastStreamMs)));
+  const _room = _loading ? 28 : Math.max(1.2, Math.min(10, PERF.streamRoomMs - Math.max(0, _lastCpuMs - _lastStreamMs)));
   _lastGenMS = _loading ? 14 : Math.max(0.6, Math.min(5, _room*0.4));
   const genR=CFG.RENDER_DIST+1;   // gen only what meshing can ever need (mesh needs neighbors8 → RD+1). unloadFar deletes at RD+2, so gen<unload = real hysteresis. Without this clamp the loop endlessly regenerated rings RD+3..13 that unloadFar kept deleting — a permanent ~2.5ms+/frame streaming storm (THE dominant baseline frame cost), forever, even standing still.
   for(let i=0;i<RING.length && genBudget>0;i++){ const o=RING[i]; if(o[0]>genR||o[0]<-genR||o[1]>genR||o[1]<-genR) continue; const kk=key(pcx+o[0],pcz+o[1]); let c=world.get(kk); if(!c){ c=makeChunk(pcx+o[0],pcz+o[1]); world.set(kk,c); } if(!c.generated || c.decorating){ if(!_suAdmit(0,_streamT0)) break; const _gu=performance.now(); generateChunk(c, genT0+_lastGenMS); _streamUnit(0,performance.now()-_gu); genBudget--; if(performance.now()-genT0>_lastGenMS)break; } }   // time-slice gen too (was uncapped): a slow terrain-gen can't stack into a hitch when you cross into new territory
@@ -14304,7 +14328,7 @@ function unloadFar(){
 const _revealQ=[];   // meshes of freshly swapped chunks still hidden, shown one per frame so their uploads do not share a frame
 function drainReveal(){ const m=_revealQ.shift(); if(m && m.parent) m.visible=true; }
 const _disposeQ=[];   // chunk groups taken off the scene whose GPU buffers are still to be freed; see buildChunkStaged's swap
-function drainDisposals(){ let n=0; while(_disposeQ.length && n<2){ const g=_disposeQ.shift(); try{ g.traverse(o=>{ if(o.isMesh||o.isInstancedMesh){ o.geometry.dispose(); if(o.userData.modelMat) o.userData.modelMat.dispose(); if(o.material&&o.material.userData&&o.material.userData.chunkClone) o.material.dispose(); } }); }catch(e){} n++; } }
+function drainDisposals(){ let n=0; while(_disposeQ.length && n<2){ const g=_disposeQ.shift(); try{ g.traverse(o=>{ if(o.isMesh||o.isInstancedMesh){ o.geometry.dispose(); if(o.userData.modelMat && !(o.userData.modelMat.userData&&o.userData.modelMat.userData.shared)) o.userData.modelMat.dispose(); if(o.material&&o.material.userData&&o.material.userData.chunkClone) o.material.dispose(); } }); }catch(e){} n++; } }
 function drainUnloads(){ let n=0;
   while(_unloadQ.length && n<3){ const kk=_unloadQ.pop(); const c=world.get(kk); if(!c) continue;
     const pcx=Math.floor(player.pos.x)>>4, pcz=Math.floor(player.pos.z)>>4;
