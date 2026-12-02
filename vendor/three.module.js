@@ -9174,7 +9174,13 @@ class Material extends EventDispatcher {
 
 		this.alphaToCoverage = false;
 		this.premultipliedAlpha = false;
-		this.forceSinglePass = false;
+		// HOLLOWCRAFT: true, not false. Off, every transparent DoubleSide material is drawn twice per object per frame (back
+		// faces then front, renderObject below) with material.needsUpdate set before each pass, so the program is re-selected
+		// (getParameters + cache key) on every draw: the 24 coast pine sheets alone were 48 re-selections a frame, 4.2 s of
+		// a 24 s forest sprint (bench/tmp-progwhy.mjs). The two-pass order only matters for a convex alpha-blended body;
+		// the game's sheets, rings and beams are all flat or additive, so none of them needs it; a convex alpha-blended body
+		// added later sets its own material back to false.
+		this.forceSinglePass = true;
 
 		this.visible = true;
 
@@ -30284,6 +30290,32 @@ class WebGLRenderer {
 
 			if ( needsProgramChange === true ) {
 
+				// HOLLOWCRAFT DIAG (bench/tmp-progwhy.mjs): why a program was re-selected, counted only when the page asks.
+				if ( window.__progWhy ) { const W = window.__progWhy, M = window.__progWhyMat; let why = 'version';
+					if ( material.version === materialProperties.__version ) {
+						why = ( materialProperties.needsLights && materialProperties.lightsStateVersion !== lights.state.version ) ? 'lights'
+							: ( materialProperties.outputColorSpace !== colorSpace ) ? 'colorSpace'
+							: ( !! object.isBatchedMesh !== !! materialProperties.batching ) ? 'batching'
+							: ( !! object.isInstancedMesh !== !! materialProperties.instancing ) ? 'instancing'
+							: ( !! object.isSkinnedMesh !== !! materialProperties.skinning ) ? 'skinning'
+							: ( object.isInstancedMesh && ( materialProperties.instancingColor === true ) !== ( object.instanceColor !== null ) ) ? 'instancingColor'
+							: ( materialProperties.envMap !== envMap ) ? 'envMap'
+							: ( material.fog === true && materialProperties.fog !== fog ) ? 'fog'
+							: ( materialProperties.numClippingPlanes !== undefined && ( materialProperties.numClippingPlanes !== clipping.numPlanes || materialProperties.numIntersection !== clipping.numIntersection ) ) ? 'clipping'
+							: ( materialProperties.vertexAlphas !== vertexAlphas ) ? 'vertexAlphas'
+							: ( materialProperties.vertexTangents !== vertexTangents ) ? 'vertexTangents'
+							: ( materialProperties.morphTargets !== morphTargets || materialProperties.morphNormals !== morphNormals || materialProperties.morphColors !== morphColors ) ? 'morph'
+							: ( materialProperties.toneMapping !== toneMapping ) ? 'toneMapping'
+							: ( materialProperties.morphTargetsCount !== morphTargetsCount ) ? 'morphCount' : 'other'; }
+					W[ why ] = ( W[ why ] || 0 ) + 1;
+					if ( why === 'other' || why === 'lights' ) { const S = window.__progWhySample = window.__progWhySample || {}; const sk = why + ':' + material.uuid.slice( 0, 8 );
+						if ( ! S[ sk ] ) { let pn = []; for ( let o = object; o && pn.length < 4; o = o.parent ) pn.push( o.name || o.type );
+							S[ sk ] = { why, mat: material.type, n: 0, chain: pn.join( '<' ), verts: geometry.attributes.position ? geometry.attributes.position.count : 0, morph: geometry.morphAttributes.position ? geometry.morphAttributes.position.length : 0,
+								mp: { mtc: materialProperties.morphTargetsCount, tm: materialProperties.toneMapping, va: materialProperties.vertexAlphas, fog: materialProperties.fog === fog, env: materialProperties.envMap === envMap, ncp: materialProperties.numClippingPlanes, ni: materialProperties.numIntersection, cs: materialProperties.outputColorSpace, lsv: materialProperties.lightsStateVersion, nl: materialProperties.needsLights, ver: materialProperties.__version },
+								now: { mtc: morphTargetsCount, tm: toneMapping, va: vertexAlphas, ncp: clipping.numPlanes, ni: clipping.numIntersection, cs: colorSpace, lsv: lights.state.version, ver: material.version, lh: lights.state.hash ? JSON.stringify( lights.state.hash ) : '' } }; }
+						S[ sk ].n ++; }
+					if ( M ) { const g = geometry.attributes; const k = why + ':' + material.type + ':' + object.type + ':ic=' + ( object.isInstancedMesh ? ( object.instanceColor ? 1 : 0 ) : '-' ) + ':vc=' + ( material.vertexColors ? 1 : 0 ) + ':col=' + ( g.color ? g.color.itemSize : 0 ) + ':' + ( object.name || ( object.parent && object.parent.name ) || '' ); M[ k ] = ( M[ k ] || 0 ) + 1; }
+					const _t0 = performance.now(); program = getProgram( material, scene, object ); window.__progWhyMs = ( window.__progWhyMs || 0 ) + ( performance.now() - _t0 ); } else
 				program = getProgram( material, scene, object );
 
 			}
