@@ -6880,6 +6880,18 @@ const camera = new THREE.PerspectiveCamera(74, innerWidth/innerHeight, 0.08, CFG
 // warm has run against the settled light count (_warmGateOn), or it would link once here and again, blocking, at the draw.
 // ?nowarmgate=1 restores the blocking first draw so the two can be A/B'd in one session.
 let _warmGateOn=false, _warmGateN=0, _warmGateErr=null; const _progLog=[], _warmKeep=[];
+// ---- COMPILE AGAINST THE TARGET THE FRAME DRAWS INTO. ----
+// three keys a program on the CURRENT render target: tone mapping is applied only when drawing to the canvas, and the
+// output colour space is the target's. The frame renders the world into _sceneRT (the depth-carrying target the motion,
+// AO and volumetric passes read), so every lit program in play is the NO-tone-mapping, linear variant. A compile made
+// between frames, with no target bound, prepares the canvas variant instead - a program nothing ever draws with - and
+// the variant the frame needs is still built at the first draw. MEASURED on the forest sprint (bench/probe.mjs B2o):
+// 100+ materials listed as REBUILT x2 {toneMapping:[6,0], outputColorSpace:[srgb, srgb-linear]}, i.e. every chunk
+// material prepared twice, and getParameters+getProgram at 3.6 s of a 34 s run. Binding the live target around the
+// compile makes the warm the real one; the canvas variant is never made.
+function _hcCompile(obj){ let rt=null; try{ rt=(_rtPath&&_sceneRT)||null; }catch(e){}
+  const prev=renderer.getRenderTarget(); if(rt) renderer.setRenderTarget(rt);
+  try{ renderer.compile(obj,camera,scene); } finally { if(rt) renderer.setRenderTarget(prev); } }
 if(Q.get('perf')){ THREE.Object3D.prototype.onBeforeRender=function(r,sc,cam,geo,mat){ const im=mat&&mat.map&&mat.map.image; window.__curObj=(this.name||this.type)+'|'+(mat&&(mat.name||mat.type))+'|v='+(geo&&geo.attributes&&geo.attributes.position?geo.attributes.position.count:0)+'|inst='+(this.isInstancedMesh?this.count:0)+'|map='+(im?(im.width+'x'+im.height):'-'); }; }
 const _bcsMax={}, _occLog=[], _l3dLog=[]; const _lightLog=[]; let _lightPrev=new Map();
 function _lightSample(){ const cur=new Map(); scene.traverseVisible(o=>{ if(o.isLight) cur.set(o.uuid,(o.type||'')+':'+(o.name||'')+':'+(o.intensity!=null?o.intensity.toFixed(2):'')); }); if(cur.size===_lightPrev.size){ let same=true; for(const k of cur.keys()) if(!_lightPrev.has(k)){ same=false; break; } if(same){ _lightPrev=cur; return; } } const added=[], removed=[]; for(const [k,v] of cur) if(!_lightPrev.has(k)) added.push(v); for(const [k,v] of _lightPrev) if(!cur.has(k)) removed.push(v); let pt=0; for(const v of cur.values()) if(v.startsWith('PointLight')) pt++; _lightLog.push({t:+performance.now().toFixed(0), n:cur.size, pt, added:added.slice(0,6), removed:removed.slice(0,6)}); _lightPrev=cur; }
@@ -6893,12 +6905,12 @@ function _lightSample(){ const cur=new Map(); scene.traverseVisible(o=>{ if(o.is
     let need=false;
     o.traverse(ch=>{ const m=ch.material; if(!m) return; for(const mm of (Array.isArray(m)?m:[m])){ if(!_warmSeen.has(mm)){ _warmSeen.add(mm); need=true; } } });
     if(!need) return r;
-    _warmGateN++; try{ renderer.compile(o,camera,scene); }catch(e){ _warmGateErr='add '+(e&&e.message||e); }
+    _warmGateN++; try{ _hcCompile(o); }catch(e){ _warmGateErr='add '+(e&&e.message||e); }
     return r; }; }
 // THE SUN'S SHADOW PASS IS PART OF EVERY LIT PROGRAM'S KEY, so the dusk/dawn flip at updateDayNight re-keys every material in the
 // world at once. Starting all of those links in the same frame the flip happens means the world pops back over the next few
 // frames (unready programs are skipped, see vendor/three.module.js setProgram) instead of one frame paying every link in series.
-function _warmRelink(){ if(!_warmGateOn||_warmGateOff) return; try{ renderer.compile(scene,camera); }catch(e){ _warmGateErr='relink '+(e&&e.message||e); } }
+function _warmRelink(){ if(!_warmGateOn||_warmGateOff) return; try{ _hcCompile(scene); }catch(e){ _warmGateErr='relink '+(e&&e.message||e); } }
    // sized to the RD ceiling so climbing the slider (or the horizon at FAR*1.1) never clips against the far plane
 // sniper-scope overlay — a circular clear aperture, black surround, crosshair + center dot; shown while aiming the hunting rifle
 let scopeEl=document.createElement('div'); scopeEl.style.cssText='position:fixed;inset:0;z-index:45;pointer-events:none;display:none;';
@@ -21538,7 +21550,7 @@ function loop(){ try{ const _loopT0=performance.now();
         _warmGateOn=true;   // from here every new material links in the background (see the Object3D.add hook by the camera)
         // AND WHAT IS ALREADY IN THE SCENE BUT NEVER DRAWN -- props built during loading, parked out of view -- links now,
         // in the background, instead of on the frame the player first turns toward it. compile() walks hidden objects too.
-        try{ scene.traverse(ch=>{ const m=ch.material; if(!m) return; for(const mm of (Array.isArray(m)?m:[m])) _warmSeen.add(mm); }); renderer.compile(scene,camera); }catch(e){ _warmGateErr='sweep '+(e&&e.message||e); }
+        try{ scene.traverse(ch=>{ const m=ch.material; if(!m) return; for(const mm of (Array.isArray(m)?m:[m])) _warmSeen.add(mm); }); _hcCompile(scene); }catch(e){ _warmGateErr='sweep '+(e&&e.message||e); }
         // HER SHADERS AND HER LIGHTING, COMPILED HERE (Ben 08-12). She is built lazily on the first
         // /spawn giantess, which means twelve skinned programs and their shadow variants are compiled on the
         // frame she appears — the one frame in the game where a stall is most visible, because a 13-block
