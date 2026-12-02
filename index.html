@@ -13318,9 +13318,17 @@ function _modelLit(m){
 // clones from this shared template; what is shared is the template, so drainDisposals must leave it alone (userData.shared).
 const _mdlMats=new Map();
 function _mdlMat(key, make){ let m=_mdlMats.get(key); if(!m){ m=make(); m.userData=m.userData||{}; m.userData.shared=true; _mdlMats.set(key,m); } return m; }
+// RESUMABLE BY KIND. A chunk's models were one unit of the staged build, and the cabin chunk's unit was 14 ms: a 32k-cell
+// scan, then eighty instanced meshes over twenty kinds at up to 4 ms each (bench/tmp-progwhy.mjs, _bcsNote 'mdl.*'). No
+// single kind blows the frame; their sum did. The scan runs once and parks its lists on c._mdl, and the kind loop checks
+// the mesh deadline before each kind and returns false to be re-entered next frame from the same cursor, exactly as
+// greedyMesh and foliageMesh resume. c._mdl is cleared when the staged build starts over, so an interrupted build never
+// resumes a stale list. Returns true when the group is complete.
 function buildModelBlocks(c,g){
-  c.emitters=[];
-  const list=[], flames=[]; const cx0=c.cx*CK, cz0=c.cz*CK;
+  const _mdlT=performance.now(); let _mdlT0=null, _mdlPrev='';   // per-kind cost, read by bench/tmp-progwhy.mjs
+  const cx0=c.cx*CK, cz0=c.cz*CK;
+  if(!c._mdl){ c.emitters=[];
+  const list=[], flames=[];
   for(let ly=0;ly<WH;ly++)for(let lz=0;lz<CK;lz++)for(let lx=0;lx<CK;lx++){
     const id=c.blocks[idx(lx,ly,lz)]; if(id===AIR) continue; const bd=B[id], m=bd.model;
     if(blockLight[id]>0){
@@ -13362,8 +13370,10 @@ function buildModelBlocks(c,g){
     }
     if(blockCat[id]==='model') list.push([lx,ly,lz,id]);
   }
-  if(list.length){
-    const byId={}; for(const e of list){ (byId[e[3]]=byId[e[3]]||[]).push(e); }
+  const byId={}; for(const e of list){ (byId[e[3]]=byId[e[3]]||[]).push(e); }
+  c._mdl={ byId, keys:Object.keys(byId), k:0, flames }; _bcsNote('mdl.scan', performance.now()-_mdlT); }
+  const byId=c._mdl.byId, flames=c._mdl.flames;
+  if(c._mdl.keys.length){
     const m4=new THREE.Matrix4(), _q=new THREE.Quaternion(), _e=new THREE.Euler(), _v=new THREE.Vector3(), _one=new THREE.Vector3(1,1,1);
     // EVERY INSTANCED MODEL MESH JOINS THE LIGHT PATH THROUGH THIS ONE CALL, and it exists because seven builders in
     // this function roll their own InstancedMesh and every one of them silently left the path: no per-instance sky, no
@@ -13391,7 +13401,8 @@ function buildModelBlocks(c,g){
       im.userData.mbName=_mbName;
       if(extra)extra(im); g.add(im); return im; };
     let arr, _mbName=null;
-    for(const idk in byId){ const id=+idk, bd=B[id], m=bd.model; arr=byId[idk]; _mbName=bd.name;
+    for(; c._mdl.k<c._mdl.keys.length; c._mdl.k++){ const idk=c._mdl.keys[c._mdl.k]; if(c._mdl.k>0 && performance.now()>_meshDeadline) return false;
+      const id=+idk, bd=B[id], m=bd.model; arr=byId[idk]; _mbName=bd.name; if(_mdlT0!=null) _bcsNote('mdl.'+_mdlPrev, performance.now()-_mdlT0); _mdlT0=performance.now(); _mdlPrev=m;
       if(m==='torch'){ const wd=torchWoodMat();                                                                                              // faceted 2-segment box shaft (not a cylinder), longer
         // A TORCH CASTS NO SHADOW (Ben 08-05: "there is this weird square shadow around the torchs base"). These parts were
         // shadow casters — a 9 cm stick is far thinner than a shadow-map texel at any sane resolution, and a caster smaller than
@@ -13700,7 +13711,9 @@ function buildModelBlocks(c,g){
       addIM(geo, modelBlockMat(m, bd, col), m==='trapdoor'?0.08:-geo.boundingBox.min.y);   // rest the model's BASE on the cell floor (not floating at cell-centre)
     }
   }
+  if(_mdlT0!=null) _bcsNote('mdl.'+_mdlPrev, performance.now()-_mdlT0);
   const fg=buildFlameGeo(flames); if(fg){ const fm=new THREE.Mesh(fg,flameMat); fm.renderOrder=4; fm.userData.flame=1; g.add(fm); }
+  c._mdl=null; return true;
 }
 // coarse voxel raycast emitter→player: is an OPAQUE wall between them? (torch light must not bleed through buildings)
 function _lightBlocked(ex,ey,ez,px,py,pz){ const dx=px-ex,dy=py-ey,dz=pz-ez, dist=Math.hypot(dx,dy,dz)||1, steps=Math.min(52,Math.ceil(dist*1.4));
@@ -14032,7 +14045,7 @@ function buildChunkStaged(c){
     { const t0=performance.now(); buildLightTexture(c); const t1=performance.now(); bakeSkyFlood(c); const t2=performance.now(); _bcsNote('light',t1-t0); _bcsNote('flood',t2-t1); }                                   // must precede snapshotChunk: that is where the flood is claimed for this chunk, and both mesh stages read it
     { const t0=performance.now(); snapshotChunk(c); _bcsNote('snap',performance.now()-t0); }   // one linear copy; all passes read the flat snapshot, not the world Map
     _stagedG=new THREE.Group(); _stagedG.position.set(c.cx*CK,0,c.cz*CK);
-    c._stA=0; c._stB=0;
+    c._stA=0; c._stB=0; c._mdl=null;
   }
   if(!c._stA){
     const L=c.light3D, _om=L? _chunkMat(opaqueMat,L) : opaqueMat;
@@ -14059,7 +14072,7 @@ function buildChunkStaged(c){
   if(c.hasWater){ const wg=waterMesh(c); if(wg){ wg.computeBoundingSphere(); const m=new THREE.Mesh(wg,waterMat); m.castShadow=false; m.receiveShadow=false; m.renderOrder=3; m.userData.detail=1; g.userData.water=m; g.add(m); } }
   _bcsNote('water',performance.now()-_tW); c._stB=5; if(performance.now()>_meshDeadline) return false; }
   if(c._stB===5){ const _tM=performance.now();
-  if(c.hasModel) buildModelBlocks(c,g); else c.emitters=[];
+  if(c.hasModel){ if(!buildModelBlocks(c,g)) return false; } else c.emitters=[];   // resumable by kind: a false here keeps the stage and re-enters next frame
   _bcsNote('models',performance.now()-_tM); c._stB=6; if(performance.now()>_meshDeadline) return false; }
   const _tR=performance.now();
   _lampRegister(c);   // remember this chunk's lights so they survive it unloading — see updateLampHalos
