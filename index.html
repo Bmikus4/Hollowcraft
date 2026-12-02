@@ -1027,8 +1027,22 @@ giantessLoad('./');
 //  plain number or a Vector4 would be silently copied and every material would freeze at boot values.
 // =====================================================================
 // (amt, lo, hi, day). day is pushed from uDay each frame in updateSky; the other three are the dials __hc.scot() writes.
-// amt 0.85 / lo 0.01 / hi 0.45 are the values measured on the atlas pass — see globalU.uScotAmt for why each is what it is.
-const _scotG = new Float32Array([0.85, 0.01, 0.45, 1]);
+// amt 0.85 / lo 0.01 are the values measured on the atlas pass — see globalU.uScotAmt for why each is what it is.
+// ---- hi 0.45 -> 0.12 (Ben 1 Dec: "textures go matte in bright light", under a torch the texture flattens and loses
+// contrast). ----
+// hi is where delivered light has fully released the wash and the descent. At 0.45 a torch in hand did not get there:
+// MEASURED at a stone-and-dirt wall at midnight, torch in hand, 2.5 blocks off (bench/tmp-matte.mjs), the wall read
+// luminance 61 and saturation 0.25 with the pass on against 110 and 0.58 with it off (__hc.scot({amt:0})) - the one light
+// Ben carries everywhere was leaving its own puddle half grey and half dark, which is exactly "matte". Tripling the lit
+// gain (litK 3) released it in full, so the gate is right and only its knee was high: a held torch's _dlit at that range
+// sits near 0.2, under 0.45 and over 0.12. Swept hi at 0.45 / 0.20 / 0.12 / 0.08: the torch wall reaches the pass-off
+// numbers at 0.12 (108 / 0.58 near, 112 / 0.58 at 5.5 blocks; 0.20 still left it at 103 / 0.51) and the unlit night did
+// not move at any of them - the same wall with the torch put away 1.5 / 0.9 min channel, open night ground 0.8 / 0.5,
+// identical at 0.45 and 0.12. So the black night Ben signed off is untouched and only what a lamp reaches comes back,
+// which is his own rule for the pass ("more light, and direct light sources, actually bring color back").
+// Not 0.08: it buys 3 more levels on the wall and starts to flatten its texture (lc 0.50 against 0.55), and the moon's
+// own _dlit on open ground is the next thing a lower knee would reach. __hc.scot({hi}) is the dial.
+const _scotG = new Float32Array([0.85, 0.01, 0.12, 1]);
 // (litK, floor, -, -). floor is the CAVE DESCENT, below.
 //
 // THE WASH IS LUMINANCE-PRESERVING, AND THAT IS THE BUG BEN REPORTED SECOND: "unlit caves at all hours are NOT DARK, and this
@@ -6830,6 +6844,11 @@ let _softShadows=(()=>{ try{ return localStorage.getItem('hollowcraft_softsh')!=
 renderer.shadowMap.type = _softShadows ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
 // AgX (r160) preserves shadow detail in dark scenes where ACES crushes/desaturates it
 renderer.toneMapping = THREE.AgXToneMapping;
+// ?tone=aces|reinhard|linear is the A/B for the other half of "textures go matte in bright light": the curve itself. At
+// the torch wall above AgX held the texture's local contrast at 0.83 (p90-p10 over the median) where ACES held 1.37 and
+// linear 0.77, and a torch at noon took the same wall from 0.76 to 0.47 under AgX - a bright surface loses contrast
+// in AgX's shoulder before it clips. Ben has not ruled on the curve; this is the dial, and AgX stays the default.
+{ const _tq=(Q.get('tone')||'').toLowerCase(); const _tm={aces:THREE.ACESFilmicToneMapping, reinhard:THREE.ReinhardToneMapping, linear:THREE.LinearToneMapping}[_tq]; if(_tm) renderer.toneMapping=_tm; }
 renderer.toneMappingExposure = 1.05;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 const BG = new THREE.Color(0x0c1016);
@@ -7299,6 +7318,27 @@ const FOL_UNLIT_FLOOR = Math.max(0, Math.min(1, +(Q.get('folfloor') ?? 0)));
 // Not the FOL_UNLIT_FLOOR above, which is a floor on the fragment's own albedo: that keeps an unlit leaf from being black, but it
 // is blind to WHERE the light is, so it cannot make one lantern light a whole bush. The two stack (max, then this adds).
 const _uFolTrans={ value: Math.max(0, Math.min(1, +(Q.get('foltrans') ?? 0.45))) };
+// ---- A LEAF IN A CROWN'S SHADE IS NOT BLACK (Ben 1 Dec: "black blotches on trees", the orange canopy pocked with black). ----
+// The leaf shell is a cutout, so through every hole in a face you see the faces behind it. Those face away from the sun or
+// across it, and the shell shadows them besides, so their direct term is zero by angle before any shadow is read: measured
+// with ?dbg=lit from the ground at noon, a whole crown underside delivers no sun at all and renders by ambient alone, and
+// the faces behind its holes are one step darker still (a downward normal in hcSkyDir, one more canopy layer). Sun 3.4
+// against a hemisphere of 0.62 puts that interior near 7% of the lit face beside it, the grade's toe takes it to black,
+// and on the autumn tile orange against black is the loudest contrast in the wood. MEASURED (bench/tmp-blotch.mjs, dark
+// pixels inside the crown's orange, same vantage, one dial at a time): the shadow map off 8.4% -> 1.8%; a floor on the
+// sun's shadow term for leaves, the transmission term at 1, the sky-direction term off, the shade coupling off and the
+// canopy depth off each moved nothing or made it worse; the sun at a fifth made it 3.5%. So it is the RATIO of sun to
+// what a shaded leaf keeps, and only a term that scales with the sun can close it without touching the night.
+// A leaf transmits and a crown scatters, so a leaf inside a lit crown is lit from every side by its neighbours. This adds
+// that as irradiance on the leaf material only: the sun's own colour and intensity times uLeafFill, gated by the sky bake
+// (a cave canopy gets none), by the canopy depth (a deep wood keeps its day darkness) and, through the sun's intensity,
+// by the hour (the moon is a fiftieth of the sun). Albedo-weighted like every other irradiance, so a dark texel stays
+// dark. 0.40, SWEPT AT BEN'S OWN VANTAGE (a crown between two trunks at dusk, bench/assert-leaf-fill.mjs): at 0.12 the
+// pocking is thinner, at 0.25 half of it is left, at 0.40 the crown reads as one orange mass with the lit side no
+// brighter than before. The cost is that a crown in a cliff's shade at noon keeps 0.4 of the sun as fill, about twice
+// the hemisphere, which is why the gates above matter: a wood ten layers deep still floors at 0.30 of that, a cave at 0.
+// ?leaffill= and __hc.folTrans({fill}) dial it; 0 is the shipped look before this.
+const _uLeafFill={ value: Math.max(0, Math.min(1, +(Q.get('leaffill') ?? 0.40))) };
 function injectAtlas(mat, opts={}){
   mat.onBeforeCompile = (sh)=>{
     sh.uniforms.uTime = globalU.uTime;
@@ -7307,6 +7347,7 @@ function injectAtlas(mat, opts={}){
     if(globalU.uWhiteTile.value<0 && typeof TILEIDX!=='undefined' && TILEIDX.vantawhite!=null) globalU.uWhiteTile.value=TILEIDX.vantawhite;   // latch the real tile index the first time it's known
     if(opts.nightFoliage && !_NO_FOL_NIGHT){ sh.uniforms.uDayF = globalU.uDay; sh.uniforms.uFolNight = _uFolNight; sh.uniforms.uFolAmb = _uFolAmb; sh.uniforms.uFolFade = _uFolFade; }   // SHARED refs, so per-chunk material clones all track the same live value
     if(opts.leafTrans) sh.uniforms.uFolTrans = _uFolTrans;   // SHARED ref, so __hc.folTrans moves every per-chunk clone at once
+    if(opts.leafFill){ sh.uniforms.uLeafFill = _uLeafFill; mat.userData.leafFillSrc='uLeafFill'; }   // SHARED ref, as uFolTrans
     // SHARED refs, same reason as uWhiteTile: the A/B flag has to move every chunk clone at once or half the world keeps its
     // cloud shadows and the measurement is of nothing.
     // THE THREE LAMPS THE VOLUMETRIC PASS ALREADY PICKED, by reference - the same objects the motes read, so the dust
@@ -7360,7 +7401,7 @@ function injectAtlas(mat, opts={}){
         // HC_SCOT_ATLAS routes the GLOBAL scotopic pass (patched into three's own lights/dithering chunks at the top of this
         // file) down the atlas branch, where `_bl` and `vSky` exist. Without it the wash still runs here, on the non-atlas
         // branch, and the cave descent would never fire on the one material that can tell a cave from a field.
-        '#include <common>\n#define HC_SCOT_ATLAS 1\n'+(opts.leafTrans?'uniform float uFolTrans;\n':'')+'precision highp sampler2DArray;\nprecision highp sampler3D;\nuniform sampler2DArray uAtlas;\nuniform sampler3D uLight3D;\nuniform float uTime;\nuniform vec3 uChunkTint;\nuniform float uSkyDirAmt;\nuniform float uSkyDirUp;\nuniform float uSkyDirDn;\nuniform vec2 uSkyCurve;\nuniform vec2 uDayShade;\nuniform vec2 uCanopy;\nuniform float uDayS;\nuniform float uCut;\nuniform vec4 uHeld;\nuniform vec3 uHeldC;\nuniform vec4 uFlash;\nuniform vec4 uFlashD;\nuniform vec3 uFlashC;\nuniform float uWhiteTile;\nvarying float vTile;\nvarying float vSky;\nvarying float vCan;\nvarying vec2 vBUV;\nvarying vec3 vLP;\nvarying vec3 vObjN;\nvarying vec3 vWPos;\nuniform vec3 uVLPos[3];\nuniform float uVLI[3];\nuniform sampler2D uCloudTex;\nuniform float uCloudShadow;\nuniform vec2 uCloudScroll;\nuniform vec3 uSunDirC;')
+        '#include <common>\n#define HC_SCOT_ATLAS 1\n'+(opts.leafTrans?'uniform float uFolTrans;\n':'')+(opts.leafFill?'uniform float uLeafFill;\n':'')+'precision highp sampler2DArray;\nprecision highp sampler3D;\nuniform sampler2DArray uAtlas;\nuniform sampler3D uLight3D;\nuniform float uTime;\nuniform vec3 uChunkTint;\nuniform float uSkyDirAmt;\nuniform float uSkyDirUp;\nuniform float uSkyDirDn;\nuniform vec2 uSkyCurve;\nuniform vec2 uDayShade;\nuniform vec2 uCanopy;\nuniform float uDayS;\nuniform float uCut;\nuniform vec4 uHeld;\nuniform vec3 uHeldC;\nuniform vec4 uFlash;\nuniform vec4 uFlashD;\nuniform vec3 uFlashC;\nuniform float uWhiteTile;\nvarying float vTile;\nvarying float vSky;\nvarying float vCan;\nvarying vec2 vBUV;\nvarying vec3 vLP;\nvarying vec3 vObjN;\nvarying vec3 vWPos;\nuniform vec3 uVLPos[3];\nuniform float uVLI[3];\nuniform sampler2D uCloudTex;\nuniform float uCloudShadow;\nuniform vec2 uCloudScroll;\nuniform vec3 uSunDirC;')
       // ---- NIGHT VOLUMETRIC DARKNESS ON REAL FOLIAGE (Ben 07-29) ----
       // "volumetric darkness at night is applied to horizon pines, but not to forest trees." Correct, and the two fade to
       // different targets. The horizon backdrop fades to _uPineFog, which is scene.fog.color pulled toward storm blue and
@@ -7463,6 +7504,9 @@ function injectAtlas(mat, opts={}){
         'float _sdir;\n'+
         'irradiance = hcAmbient(irradiance, vObjN, vSky, vCan, reflectedLight.directDiffuse, uDayS,\n'+
         '                       uSkyDirAmt, uSkyDirDn, uSkyDirUp, uDayShade, uCanopy, uSkyCurve, _sdir);\n'+
+        // THE LEAF FILL (see _uLeafFill): the sun's colour already carries its intensity in three's light uniform, so this is
+        // zero at night by construction, and the two gates are the same functions hcAmbient just applied to the ambient.
+        (opts.leafFill?'#if NUM_DIR_LIGHTS > 0\nirradiance += uLeafFill * directionalLights[0].color * hcSkyAmbient(vSky, uSkyCurve) * hcCanopy(vCan, uCanopy, uDayS);\n#endif\n':'')+
         // TRIED AND REJECTED, 2026-08-05, for Ben's "black texels everywhere": relaxing this contrast at night —
         // `mix(0.80,0.26,uDay)` as the floor, so faces differ by 1.25x instead of 4x once the only thing being multiplied is the
         // ambient. The reasoning is sound and the effect is not there: pure-black share in the dark ground crop moved 1.063% ->
@@ -7649,7 +7693,7 @@ const cutoutMat = injectAtlas(new THREE.MeshPhongMaterial({ side:THREE.DoubleSid
 // property I had set was decorative. The hole count in the tile, the alphaTest value and the atlas's alpha channel were
 // all correct and all measurable — and every one of them measured green while the thing on screen was opaque. This flag
 // is what makes any of them mean anything. (leafTrans is the other session's and is left exactly as found.)
-const leafMat   = injectAtlas(new THREE.MeshPhongMaterial({ side:THREE.DoubleSide, shininess:0, specular:0x000000, alphaTest:0.5 }), {nightFoliage:true, leafTrans:true, cutout:true, wind:true});   // DoubleSide, not FrontSide (Ben 08-05: "we can also see both sides of them"). FrontSide was deliberate while every leaf face was seen from its normal side and it halved canopy fragment work; a canopy you can now see into is a canopy whose far layers are seen from behind.
+const leafMat   = injectAtlas(new THREE.MeshPhongMaterial({ side:THREE.DoubleSide, shininess:0, specular:0x000000, alphaTest:0.5 }), {nightFoliage:true, leafTrans:true, leafFill:true, cutout:true, wind:true});   // DoubleSide, not FrontSide (Ben 08-05: "we can also see both sides of them"). FrontSide was deliberate while every leaf face was seen from its normal side and it halved canopy fragment work; a canopy you can now see into is a canopy whose far layers are seen from behind.
 // DoubleSide. The note that used to be here said FrontSide was safe because "the mesher emits both crossed
 // quads, so one always faces you", and that is true as far as it goes: two quads at right angles each front
 // a half-space, and the two half-spaces do cover every direction, so a plant never disappears outright.
@@ -44152,9 +44196,11 @@ window.__hc={
   // change the dark side, which is the whole claim.
   folTrans(o){ try{ if(o&&o.amt!=null) _uFolTrans.value=Math.max(0,Math.min(1,+o.amt));
       if(o&&o.on!=null) _uFolTrans.value=o.on?0.45:0;
-      return { amt:+_uFolTrans.value.toFixed(3), floor:FOL_UNLIT_FLOOR,
+      if(o&&o.fill!=null) _uLeafFill.value=Math.max(0,Math.min(1,+o.fill));
+      return { amt:+_uFolTrans.value.toFixed(3), floor:FOL_UNLIT_FLOOR, fill:+_uLeafFill.value.toFixed(3),
                // proof the patch actually compiled into the material rather than silently missing its token
-               patched:/uFolTrans/.test(String(leafMat.userData.folSrc||'')) };
+               patched:/uFolTrans/.test(String(leafMat.userData.folSrc||'')),
+               fillPatched:/uLeafFill/.test(String(leafMat.userData.leafFillSrc||'')) };
     }catch(e){ return {err:String(e.message||e)}; } },
   // QA/bench: the fog's ENCLOSURE gate — Ben 08-05 "when we are underneath a block fog dissapears". `raw` is what a 5x5 footprint
   // of columns says right now, `eased` is the value the fog actually uses (it lerps at 4/s so a doorway is a fade, not a snap),
